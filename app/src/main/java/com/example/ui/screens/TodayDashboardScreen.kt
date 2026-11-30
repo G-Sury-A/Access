@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ fun TodayDashboardScreen(
     onOpenSettings: () -> Unit,
     onNavigateToVault: () -> Unit,
     onNavigateToShield: () -> Unit,
+    onNavigateToNeural: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = AccessTokens.colors
@@ -175,6 +177,55 @@ fun TodayDashboardScreen(
                             onClick = onOpenSettings,
                             hasSetupAlert = !state.accessibilityEnabled
                         )
+                    }
+                }
+            }
+
+            // Gentle Neural Advisory Banner (Standard Mode when Neural Engine is Ready & Risk is Elevated)
+            val neural = state.neuralState
+            val strictPosture = state.userState.strictModeEnabled || state.isStrictDayToday
+            val thresholdPct = (neural.sensitivityThreshold * 100).toInt()
+            if (neural.isReady && !strictPosture && neural.currentRiskPercent >= thresholdPct) {
+                item {
+                    Surface(
+                        onClick = onNavigateToNeural,
+                        shape = RoundedCornerShape(22.dp),
+                        color = colors.card,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.lavender.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Psychology,
+                                    contentDescription = "Neural Advisory",
+                                    tint = colors.lavender,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Not an ideal time for Reels (${neural.currentRiskPercent}% urge risk)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.espresso
+                                )
+                                Text(
+                                    text = neural.insights.firstOrNull()
+                                        ?: "Neural Engine detects an elevated urge window right now.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.taupe
+                                )
+                            }
+                        }
                     }
                 }
             }
