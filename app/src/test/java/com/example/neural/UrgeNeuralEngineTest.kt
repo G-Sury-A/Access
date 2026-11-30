@@ -5,22 +5,14 @@ import com.example.data.local.NeuralOutcome
 import com.example.data.local.NeuralPlaceTag
 import com.example.data.local.NeuralTrigger
 import com.example.data.local.UrgeTelemetryEvent
-import org.json.JSONArray
-import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
 import java.util.Calendar
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.ln
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sqrt
-import kotlin.random.Random
 
 class UrgeNeuralEngineTest {
-    @org.junit.Test
+
+    @Test
     fun neuralNetworkTrainsAndPredictsSeparablePatterns() {
         val network = UrgeNeuralNetwork(seed = 123L)
         val encoder = FeatureEncoder()
@@ -59,20 +51,20 @@ class UrgeNeuralEngineTest {
         }
 
         val result = network.train(dataset, epochs = 40, learningRate = 0.01f)
-        org.junit.Assert.assertEquals(40, result.epochsRun)
-        org.junit.Assert.assertTrue("Expected valAccuracy >= 0.75, was ${result.valAccuracy}", result.valAccuracy >= 0.75f)
+        assertEquals(40, result.epochsRun)
+        assertTrue("Expected valAccuracy >= 0.75, was ${result.valAccuracy}", result.valAccuracy >= 0.75f)
 
         val highPred = network.forward(dataset.first().first)
         val lowPred = network.forward(dataset[1].first)
-        org.junit.Assert.assertTrue("Expected highPred ($highPred) > lowPred ($lowPred)", highPred > lowPred)
+        assertTrue("Expected highPred ($highPred) > lowPred ($lowPred)", highPred > lowPred)
 
         val serialized = network.serializeWeights()
         val restored = UrgeNeuralNetwork(seed = 999L)
-        org.junit.Assert.assertTrue(restored.deserializeWeights(serialized))
-        org.junit.Assert.assertEquals(highPred, restored.forward(dataset.first().first), 1e-4f)
+        assertTrue(restored.deserializeWeights(serialized))
+        assertEquals(highPred, restored.forward(dataset.first().first), 1e-4f)
     }
 
-    @org.junit.Test
+    @Test
     fun patternInsightAnalyzerGenerates24HourCurve() {
         val network = UrgeNeuralNetwork()
         val encoder = FeatureEncoder()
@@ -89,7 +81,7 @@ class UrgeNeuralEngineTest {
             targetPackage = "com.instagram.android"
         )
         val curve = analyzer.generate24HourRiskCurve(network, base)
-        org.junit.Assert.assertEquals(24, curve.size)
-        org.junit.Assert.assertTrue(curve.all { it in 0f..1f })
+        assertEquals(24, curve.size)
+        assertTrue(curve.all { it in 0f..1f })
     }
 }
