@@ -8,10 +8,8 @@ import com.example.data.local.AccessAchievement
 import com.example.data.local.AccessPrefsSnapshot
 import com.example.data.local.DailyWellbeingEntity
 import com.example.data.local.MonitoredAppRuleEntity
-import com.example.data.local.NeuralEventSource
 import com.example.data.local.NeuralMaturityStage
 import com.example.data.local.NeuralOutcome
-import com.example.data.local.NeuralPlaceTag
 import com.example.data.local.NeuralTrigger
 import com.example.data.local.PlatformCategory
 import com.example.data.local.ScheduleSource
@@ -25,6 +23,7 @@ import com.example.data.local.VaultLotEntity
 import com.example.domain.AccessRepository
 import com.example.domain.NeuralRepository
 import com.example.domain.ScheduleCreationResult
+import com.example.neural.LiveDeviceContext
 import com.example.neural.NeuralUiState
 import com.example.service.AccessSoundEngine
 import com.example.service.CalendarScheduleBridge
@@ -401,6 +400,8 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     private val repository = AccessRepository(application.applicationContext)
     private val neuralRepository = NeuralRepository(application.applicationContext)
     private val neuralIsTraining = MutableStateFlow(false)
+    private val neuralIsBootstrapping = MutableStateFlow(false)
+    private val neuralLiveContext = MutableStateFlow(LiveDeviceContext())
     private val neuralCurve = MutableStateFlow<List<Float>>(emptyList())
     private val neuralAttributions = MutableStateFlow<List<com.example.neural.FeatureAttribution>>(emptyList())
     private val neuralInsights = MutableStateFlow<List<String>>(emptyList())
@@ -472,14 +473,30 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         CloudMetaBundle(user, sync, feedback)
     }
 
-    private val neuralMetaFlow = combine(
+    private val neuralStatusFlow = combine(
         neuralIsTraining,
-        neuralCurrentRisk,
+        neuralIsBootstrapping,
+        neuralLiveContext,
+        neuralCurrentRisk
+    ) { isTraining, isBootstrapping, liveCtx, risk ->
+        NeuralStatusBundle(isTraining, isBootstrapping, liveCtx, risk)
+    }
+
+    private val neuralMetaFlow = combine(
+        neuralStatusFlow,
         neuralCurve,
         neuralAttributions,
         neuralInsights
-    ) { isTraining, risk, curve, attrs, insights ->
-        NeuralMetaBundle(isTraining, risk, curve, attrs, insights)
+    ) { status, curve, attrs, insights ->
+        NeuralMetaBundle(
+            isTraining = status.isTraining,
+            isBootstrapping = status.isBootstrapping,
+            liveContext = status.liveContext,
+            riskPercent = status.riskPercent,
+            curve = curve,
+            attributions = attrs,
+            insights = insights
+        )
     }
 
     private val neuralStateFlow = combine(
@@ -489,12 +506,11 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     ) { snap, events, meta ->
         val stage = NeuralMaturityStage.entries.firstOrNull { it.name == snap?.maturityStage }
             ?: NeuralMaturityStage.OBSERVING
-        val place = NeuralPlaceTag.entries.firstOrNull { it.name == snap?.activePlaceTag }
-            ?: NeuralPlaceTag.UNTAGGED
         val posCount = snap?.positiveCount ?: events.count {
             it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name
         }
         val negCount = snap?.negativeCount ?: (events.size - posCount)
+        val paused = snap?.autoGuardPausedByUser ?: false
         NeuralUiState(
             currentRiskPercent = meta.riskPercent,
             maturityStage = stage,
@@ -504,14 +520,21 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             totalEpochs = snap?.totalEpochs ?: 0,
             latestLoss = snap?.latestLoss ?: 0f,
             valAccuracy = snap?.valAccuracy ?: 0f,
-            neuralAutoGuardEnabled = snap?.neuralAutoGuardEnabled ?: false,
+            validationPrecision = snap?.validationPrecision ?: 0f,
+            validationRecall = snap?.validationRecall ?: 0f,
+            validationF05 = snap?.validationF05 ?: 0f,
+            neuralAutoGuardEnabled = stage == NeuralMaturityStage.READY && !paused,
+            autoGuardPausedByUser = paused,
+            bootstrapCompleted = snap?.bootstrapCompleted ?: false,
+            isBootstrapping = meta.isBootstrapping,
+            isTraining = meta.isTraining,
+            lastTrainedMs = snap?.lastTrainedMs ?: 0L,
+            sensitivityThreshold = snap?.effectiveThreshold ?: 0.65f,
+            liveContext = meta.liveContext,
             hourlyRiskCurve = meta.curve,
             featureAttributions = meta.attributions,
             insights = meta.insights,
-            recentEvents = events,
-            activePlaceTag = place,
-            isTraining = meta.isTraining,
-            sensitivityThreshold = snap?.sensitivityThreshold ?: 0.65f
+            recentEvents = events
         )
     }
 
@@ -558,6 +581,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.ensureInitialized()
             neuralRepository.ensureNetworkLoaded()
+            runNeuralBootstrapIfNeeded()
             refreshNeuralAnalytics()
             refreshSystemPermissions(getApplication())
         }
@@ -575,6 +599,12 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                     val completion = repository.checkAndCompleteExpiredFocusLockdown()
                     if (completion.completed) {
                         AccessSoundEngine.playAchievementClaim()
+                        neuralRepository.recordCalmMilestone(
+                            label = "Focus Lockdown (${completion.durationMinutes}m)",
+                            durationSeconds = completion.durationMinutes * 60,
+                            strictModeActive = true
+                        )
+                        refreshNeuralAnalytics()
                         val bonusText = if (completion.vaultBonusMinutes > 0) {
                             " • +${completion.vaultBonusMinutes}m permanent Vault!"
                         } else {
@@ -612,6 +642,11 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                     if (expired > 0) {
                         feedbackMessage.value = "${expired}m of saved Vault time expired after 7 days"
                     }
+                }
+
+                if (tickCount % 60 == 0) {
+                    neuralRepository.runPeriodicMaintenanceIfDue()
+                    refreshNeuralAnalytics()
                 }
             }
         }
@@ -654,6 +689,16 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                 repository.syncFromDeviceCalendar()
             }
             repository.syncRealDeviceUsage()
+            if (completion.completed) {
+                neuralRepository.recordCalmMilestone(
+                    label = "Focus Lockdown (${completion.durationMinutes}m)",
+                    durationSeconds = completion.durationMinutes * 60,
+                    strictModeActive = true
+                )
+            }
+            runNeuralBootstrapIfNeeded()
+            neuralRepository.runPeriodicMaintenanceIfDue()
+            refreshNeuralAnalytics()
         }
     }
 
@@ -773,6 +818,15 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             res.onSuccess {
                 AccessSoundEngine.playVaultDeposit()
                 nowClockMs.value = System.currentTimeMillis()
+                neuralRepository.recordBackgroundVisit(
+                    packageName = targetPackage,
+                    displayName = targetName,
+                    durationSeconds = grantedMinutes * 60,
+                    wasBlocked = false,
+                    strictModeActive = uiState.value.userState.strictModeEnabled,
+                    wasImpulseBorrow = true
+                )
+                refreshNeuralAnalytics()
                 val cost = grantedMinutes * AccessRepository.IMPULSE_INTEREST_MULTIPLIER
                 feedbackMessage.value =
                     "Borrowed ${grantedMinutes}m on $targetName (-${cost}m Vault @ 2× interest)"
@@ -903,6 +957,12 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val saved = repository.endWindowEarlyAndBank(scheduleId)
             if (saved > 0) {
                 AccessSoundEngine.playVaultDeposit()
+                neuralRepository.recordCalmMilestone(
+                    label = "Banked Unused Window",
+                    durationSeconds = saved * 60,
+                    strictModeActive = uiState.value.userState.strictModeEnabled
+                )
+                refreshNeuralAnalytics()
                 feedbackMessage.value = "+${saved}m unused Reels/Shorts banked (7d life)"
             } else {
                 AccessSoundEngine.playShieldSnap(locked = false)
@@ -992,11 +1052,9 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         feedbackMessage.value = null
     }
 
-    fun logUrgeEvent(
+    fun logQuickCheckIn(
         targetPackage: String,
         targetName: String,
-        place: NeuralPlaceTag,
-        coarseAreaLabel: String,
         trigger: NeuralTrigger,
         outcome: NeuralOutcome,
         durationSeconds: Int,
@@ -1006,88 +1064,70 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             neuralIsTraining.value = true
             val strictActive = uiState.value.userState.strictModeEnabled || uiState.value.isStrictDayToday
-            neuralRepository.recordUrgeEvent(
+            neuralRepository.recordQuickCheckIn(
                 targetPackage = targetPackage,
                 targetDisplayName = targetName,
-                placeTag = place,
-                coarseAreaLabel = coarseAreaLabel,
                 trigger = trigger,
+                outcome = outcome,
                 sessionDurationSeconds = durationSeconds,
                 urgeIntensity = intensity,
-                outcome = outcome,
                 strictModeActive = strictActive,
-                source = NeuralEventSource.MANUAL_JOURNAL,
                 note = note
             )
             refreshNeuralAnalytics()
             neuralIsTraining.value = false
             AccessSoundEngine.playDialTick(0.8f)
-            feedbackMessage.value = "Urge logged & neural model updated"
+            feedbackMessage.value = "Check-in saved • model calibrated automatically"
         }
     }
 
-    fun trainNeuralModel() {
+    fun setNeuralAutoGuardPaused(paused: Boolean) {
         viewModelScope.launch {
-            neuralIsTraining.value = true
-            val res = neuralRepository.trainModel(epochs = 25)
-            refreshNeuralAnalytics()
-            neuralIsTraining.value = false
-            AccessSoundEngine.playDialTick(0.9f)
-            feedbackMessage.value = if (res != null) {
-                "Trained ${res.epochsRun} epochs • ${(res.valAccuracy * 100).toInt()}% val accuracy"
+            neuralRepository.setAutoGuardPaused(paused)
+            AccessSoundEngine.playShieldSnap(locked = !paused)
+            feedbackMessage.value = if (paused) {
+                "Neural Auto-Guard paused • passive learning continues"
             } else {
-                "Need at least 4 balanced events to train"
+                "Neural Auto-Guard active"
             }
         }
     }
 
-    fun toggleNeuralAutoGuard(enabled: Boolean) {
+    fun resetNeuralModel() {
         viewModelScope.launch {
-            val ok = neuralRepository.toggleNeuralAutoGuard(enabled)
-            if (ok) {
-                AccessSoundEngine.playShieldSnap(enabled)
-                feedbackMessage.value = if (enabled) "Neural Auto-Guard armed" else "Neural Auto-Guard paused"
-            } else {
-                feedbackMessage.value = "Model needs 30 balanced events & >= 72% accuracy first"
-            }
-        }
-    }
-
-    fun updateNeuralPlaceTag(place: NeuralPlaceTag) {
-        viewModelScope.launch {
-            neuralRepository.updateActivePlaceTag(place)
+            neuralIsBootstrapping.value = true
+            neuralRepository.resetLearnedModel()
             refreshNeuralAnalytics()
-            AccessSoundEngine.playDialTick(0.5f)
-            feedbackMessage.value = "Context set to ${place.label}"
-        }
-    }
-
-    fun updateNeuralSensitivity(threshold: Float) {
-        viewModelScope.launch {
-            neuralRepository.updateSensitivityThreshold(threshold)
+            neuralIsBootstrapping.value = false
+            AccessSoundEngine.playShieldSnap(locked = false)
+            feedbackMessage.value = "Neural model reset • self-learning restarted"
         }
     }
 
     fun deleteNeuralEvent(eventId: String) {
         viewModelScope.launch {
+            neuralIsTraining.value = true
             neuralRepository.deleteEvent(eventId)
             refreshNeuralAnalytics()
-            feedbackMessage.value = "Event removed & model retrained"
+            neuralIsTraining.value = false
+            feedbackMessage.value = "Signal removed • model recalibrated"
         }
     }
 
-    fun tagNeuralEvent(eventId: String, place: NeuralPlaceTag?, trigger: NeuralTrigger?) {
-        viewModelScope.launch {
-            neuralIsTraining.value = true
-            neuralRepository.tagBackgroundEvent(eventId, place, trigger)
-            refreshNeuralAnalytics()
-            neuralIsTraining.value = false
-            AccessSoundEngine.playDialTick(0.7f)
-            feedbackMessage.value = "Context enriched & model updated"
+    private suspend fun runNeuralBootstrapIfNeeded() {
+        neuralIsBootstrapping.value = true
+        try {
+            val bootstrapped = neuralRepository.bootstrapFromHistoryIfNeeded()
+            if (bootstrapped) {
+                feedbackMessage.value = "Neural Engine bootstrapped from 7-day device history"
+            }
+        } finally {
+            neuralIsBootstrapping.value = false
         }
     }
 
     private suspend fun refreshNeuralAnalytics() {
+        neuralLiveContext.value = neuralRepository.getLiveDeviceContext()
         val risk = neuralRepository.predictCurrentRisk()
         neuralCurrentRisk.value = (risk * 100f).toInt().coerceIn(0, 100)
         neuralCurve.value = neuralRepository.get24HourRiskCurve()
@@ -1158,8 +1198,17 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         val feedback: String?
     )
 
+    private data class NeuralStatusBundle(
+        val isTraining: Boolean,
+        val isBootstrapping: Boolean,
+        val liveContext: LiveDeviceContext,
+        val riskPercent: Int
+    )
+
     private data class NeuralMetaBundle(
         val isTraining: Boolean,
+        val isBootstrapping: Boolean,
+        val liveContext: LiveDeviceContext,
         val riskPercent: Int,
         val curve: List<Float>,
         val attributions: List<com.example.neural.FeatureAttribution>,

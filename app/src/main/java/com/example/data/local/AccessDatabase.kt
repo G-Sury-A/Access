@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         UrgeTelemetryEvent::class,
         NeuralModelSnapshot::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AccessDatabase : RoomDatabase() {
@@ -137,6 +137,47 @@ abstract class AccessDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE urge_telemetry_events ADD COLUMN contextState TEXT NOT NULL DEFAULT 'MIDDAY_BREAK'"
+                )
+                db.execSQL(
+                    "ALTER TABLE urge_telemetry_events ADD COLUMN isCharging INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE urge_telemetry_events ADD COLUMN appSwitchCount5m INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN bootstrapCompleted INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN autoGuardPausedByUser INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN validationPrecision REAL NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN validationRecall REAL NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN validationF05 REAL NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN thresholdOffset REAL NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN pendingNewSamples INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN lastFullCalibrationMs INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE neural_model_snapshots ADD COLUMN lastCleanSampleMs INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AccessDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -144,7 +185,7 @@ abstract class AccessDatabase : RoomDatabase() {
                     AccessDatabase::class.java,
                     "access_wellbeing.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

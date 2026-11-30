@@ -168,6 +168,8 @@ fun AccessRootApp(
                 },
                 onToggleAutoFreeze = viewModel::toggleAutoFreeze,
                 onToggleSoundEffects = viewModel::toggleSoundEffects,
+                onSetNeuralAutoGuardPaused = viewModel::setNeuralAutoGuardPaused,
+                onResetNeuralModel = viewModel::resetNeuralModel,
                 onCalendarPermissionResult = { granted ->
                     viewModel.onCalendarPermissionResult(context, granted)
                 },
@@ -221,13 +223,9 @@ fun AccessRootApp(
                     AccessDestination.NEURAL -> NeuralEngineScreen(
                         neuralState = state.neuralState,
                         strictModeActive = state.userState.strictModeEnabled || state.isStrictDayToday,
-                        onLogUrge = viewModel::logUrgeEvent,
-                        onTrainNow = viewModel::trainNeuralModel,
-                        onToggleAutoGuard = viewModel::toggleNeuralAutoGuard,
-                        onUpdatePlaceTag = viewModel::updateNeuralPlaceTag,
-                        onUpdateSensitivity = viewModel::updateNeuralSensitivity,
+                        usageAccessEnabled = state.usageAccessEnabled,
+                        onQuickCheckIn = viewModel::logQuickCheckIn,
                         onDeleteEvent = viewModel::deleteNeuralEvent,
-                        onTagEvent = viewModel::tagNeuralEvent,
                         onOpenSettings = { showSettings = true }
                     )
 

@@ -14,6 +14,16 @@ enum class NeuralPlaceTag(val label: String) {
     UNTAGGED("Untagged")
 }
 
+enum class NeuralContextState(val label: String, val shortLabel: String) {
+    LATE_NIGHT_CHARGING("Late-Night Charging", "Night Charging"),
+    RAPID_APP_HOPPING("Rapid App-Hopping", "App-Hopping"),
+    POST_SESSION_REBOUND("Post-Session Rebound", "Rebound Window"),
+    WORK_FOCUS("Work / Focus", "Work / Focus"),
+    EVENING_WINDDOWN("Evening Wind-Down", "Evening Wind-Down"),
+    MORNING_WAKEUP("Morning Wake-Up", "Morning Wake-Up"),
+    MIDDAY_BREAK("Midday Break", "Midday Break")
+}
+
 enum class NeuralTrigger(val label: String) {
     BOREDOM("Boredom"),
     STRESS("Stress"),
@@ -28,16 +38,17 @@ enum class NeuralOutcome(val label: String, val isPositiveUrge: Boolean) {
     SCROLLED("Scrolled", true),
     BLOCKED("Blocked", true),
     RESISTED("Resisted", false),
-    CALM_CHECKIN("Calm Check-In", false)
+    CALM_CHECKIN("Calm", false)
 }
 
 enum class NeuralEventSource(val label: String) {
     AUTO_BACKGROUND("Auto"),
-    MANUAL_JOURNAL("Journal")
+    BOOTSTRAP("History"),
+    MANUAL_JOURNAL("Check-In")
 }
 
 enum class NeuralMaturityStage(val label: String) {
-    OBSERVING("Observing"),
+    OBSERVING("Learning"),
     CALIBRATING("Calibrating"),
     READY("Armed")
 }
@@ -60,13 +71,16 @@ data class UrgeTelemetryEvent(
     val outcome: String = NeuralOutcome.SCROLLED.name,
     val strictModeActive: Boolean = false,
     val source: String = NeuralEventSource.AUTO_BACKGROUND.name,
-    val note: String = ""
+    val note: String = "",
+    val contextState: String = NeuralContextState.MIDDAY_BREAK.name,
+    val isCharging: Boolean = false,
+    val appSwitchCount5m: Int = 0
 )
 
 @Entity(tableName = "neural_model_snapshots")
 data class NeuralModelSnapshot(
     @PrimaryKey val id: Int = 1,
-    val architecture: String = "MLP_24_16_8_1",
+    val architecture: String = "MLP_24_16_8_1_AUTO",
     val weightsJson: String = "",
     val totalSamples: Int = 0,
     val positiveCount: Int = 0,
@@ -79,5 +93,17 @@ data class NeuralModelSnapshot(
     val lastTrainedMs: Long = 0L,
     val activePlaceTag: String = NeuralPlaceTag.UNTAGGED.name,
     val activePlaceUpdatedMs: Long = 0L,
-    val sensitivityThreshold: Float = 0.65f
-)
+    val sensitivityThreshold: Float = 0.65f,
+    val bootstrapCompleted: Boolean = false,
+    val autoGuardPausedByUser: Boolean = false,
+    val validationPrecision: Float = 0f,
+    val validationRecall: Float = 0f,
+    val validationF05: Float = 0f,
+    val thresholdOffset: Float = 0f,
+    val pendingNewSamples: Int = 0,
+    val lastFullCalibrationMs: Long = 0L,
+    val lastCleanSampleMs: Long = 0L
+) {
+    val effectiveThreshold: Float
+        get() = (sensitivityThreshold + thresholdOffset).coerceIn(0.50f, 0.85f)
+}

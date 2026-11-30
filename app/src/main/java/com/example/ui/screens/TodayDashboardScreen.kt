@@ -181,28 +181,27 @@ fun TodayDashboardScreen(
                 }
             }
 
-            // Gentle Neural Advisory Banner (Standard Mode when Neural Engine is Ready & Risk is Elevated)
+            // Gentle Neural Advisory Banner (Standard Mode when Neural Engine is Auto-Armed & Risk is Elevated)
             val neural = state.neuralState
             val strictPosture = state.userState.strictModeEnabled || state.isStrictDayToday
             val thresholdPct = (neural.sensitivityThreshold * 100).toInt()
-            if (neural.isReady && !strictPosture && neural.currentRiskPercent >= thresholdPct) {
+            if (neural.isEffectivelyArmed && !strictPosture && neural.currentRiskPercent >= thresholdPct) {
                 item {
-                    Surface(
-                        onClick = onNavigateToNeural,
-                        shape = RoundedCornerShape(22.dp),
-                        color = colors.card,
-                        modifier = Modifier.fillMaxWidth()
+                    BentoCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onNavigateToNeural)
+                            .testTag("today_neural_advisory_banner")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(colors.lavender.copy(alpha = 0.18f)),
+                                    .background(colors.lavender.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -214,15 +213,16 @@ fun TodayDashboardScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Not an ideal time for Reels (${neural.currentRiskPercent}% urge risk)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.espresso
+                                    text = "ELEVATED URGE WINDOW • ${neural.currentRiskPercent}%",
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = colors.lavender
                                 )
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = neural.insights.firstOrNull()
-                                        ?: "Neural Engine detects an elevated urge window right now.",
+                                        ?: "Not an ideal time for Reels — Neural Engine recommends waiting.",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.taupe
+                                    color = colors.espresso
                                 )
                             }
                         }

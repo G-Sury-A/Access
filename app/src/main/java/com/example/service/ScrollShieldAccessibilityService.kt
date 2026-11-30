@@ -38,6 +38,7 @@ import com.example.data.local.ScheduleStatus
 import com.example.data.local.ScrollScheduleEntity
 import com.example.domain.AccessRepository
 import com.example.domain.NeuralRepository
+import com.example.neural.DeviceContextClassifier
 import com.example.ui.theme.AccessThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,12 +58,19 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val neuralRepo: NeuralRepository by lazy { NeuralRepository(applicationContext) }
 
     @Volatile
     private var lastInterceptionMs: Long = 0L
 
     @Volatile
     private var lastNeuralAdvisoryMs: Long = 0L
+
+    @Volatile
+    private var lastCleanHourCheckMs: Long = 0L
+
+    @Volatile
+    private var neuralOverrideUntilMs: Long = 0L
 
     private val sessionLock = Any()
     private var activePkg: String? = null
@@ -91,10 +99,20 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         if (eventPkg == applicationContext.packageName) return
 
         val normalizedPkg = normalizePackage(eventPkg)
+        val eventNow = System.currentTimeMillis()
+        DeviceContextClassifier.recordAppSwitch(normalizedPkg, eventNow)
 
         if (normalizedPkg !in SUPPORTED_PACKAGES) {
             stopAndFlushTimer()
             dismissOverlayOnMain()
+            if (eventNow - lastCleanHourCheckMs >= CLEAN_CHECK_INTERVAL_MS) {
+                lastCleanHourCheckMs = eventNow
+                serviceScope.launch {
+                    val dao = AccessDatabase.getInstance(applicationContext).accessDao()
+                    val strictNow = dao.getUserStateSnapshot()?.strictModeEnabled == true
+                    neuralRepo.maybeRecordCleanActiveHour(strictNow)
+                }
+            }
             return
         }
 
@@ -164,14 +182,14 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             val allowedByLockState = !dialLockdownActive &&
                 (!rule.strictLockdown || matchingSchedule?.source == ScheduleSource.TIME_VAULT.name)
 
-            val neuralRepo = NeuralRepository(applicationContext)
             val neuralSnap = AccessDatabase.getInstance(applicationContext).neuralDao().getModelSnapshot()
             if (neuralSnap != null &&
                 neuralSnap.maturityStage == NeuralMaturityStage.READY.name &&
-                neuralSnap.neuralAutoGuardEnabled
+                !neuralSnap.autoGuardPausedByUser &&
+                now >= neuralOverrideUntilMs
             ) {
                 val risk = neuralRepo.predictCurrentRisk(normalizedPkg)
-                if (risk >= neuralSnap.sensitivityThreshold) {
+                if (risk >= neuralSnap.effectiveThreshold) {
                     val isStrictPosture = (userState?.strictModeEnabled == true) || rule.strictLockdown
                     val riskPct = (risk * 100f).toInt().coerceIn(0, 99)
                     if (isStrictPosture) {
@@ -179,13 +197,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                         if (!isOverlayShowing && (now - lastInterceptionMs) >= INTERCEPTION_COOLDOWN_MS) {
                             lastInterceptionMs = now
                             recordBlockedAttempt(dao, rule, todayKey, now)
-                            neuralRepo.recordBackgroundVisit(
-                                packageName = normalizedPkg,
-                                displayName = rule.displayName,
-                                durationSeconds = 0,
-                                wasBlocked = true,
-                                strictModeActive = true
-                            )
                             val topAttr = neuralRepo.getFeatureAttributions(1).firstOrNull()?.featureName ?: "learned pattern"
                             val isDark = resolveDarkTheme()
                             showNeuralGuardOverlayOnMain(
@@ -310,7 +321,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             )
         }
         dao.upsertDailyRecord(nextDay)
-        NeuralRepository(applicationContext).recordBackgroundVisit(
+        neuralRepo.recordBackgroundVisit(
             packageName = rule.packageName,
             displayName = rule.displayName,
             durationSeconds = 0,
@@ -422,6 +433,14 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                                     )
                                     if (res.isSuccess) {
                                         AccessSoundEngine.playVaultDeposit()
+                                        neuralRepo.recordBackgroundVisit(
+                                            packageName = packageName,
+                                            displayName = platformName,
+                                            durationSeconds = mins * 60,
+                                            wasBlocked = false,
+                                            strictModeActive = false,
+                                            wasImpulseBorrow = true
+                                        )
                                         res.getOrNull()?.let { sched ->
                                             startOrContinueShortFormTimer(packageName, sched.id)
                                         }
@@ -751,11 +770,11 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 } else if (scheduleToFlush != null) {
                     persistShortFormSeconds(scheduleToFlush, deltaSec)
                 }
-                if (deltaSec >= 5 && flushedPkg != null) {
+                if (deltaSec >= 3 && flushedPkg != null) {
                     val dao = AccessDatabase.getInstance(applicationContext).accessDao()
                     val rule = dao.getAppRule(flushedPkg)
                     val userState = dao.getUserStateSnapshot()
-                    NeuralRepository(applicationContext).recordBackgroundVisit(
+                    neuralRepo.recordBackgroundVisit(
                         packageName = flushedPkg,
                         displayName = rule?.displayName ?: flushedPkg,
                         durationSeconds = deltaSec,
@@ -1230,10 +1249,40 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 }
                 setOnClickListener {
                     dismissOverlayOnMain()
+                    serviceScope.launch {
+                        neuralRepo.recordProtectionFeedback(
+                            packageName = packageName,
+                            displayName = platformName,
+                            dismissedAsFalseAlarm = false,
+                            strictModeActive = true
+                        )
+                    }
                     navigateBackFromShortForm(packageName, detection)
                 }
             }
             card.addView(closeBtn)
+
+            val falseAlarmBtn = TextView(this).apply {
+                text = "Not an urge • Continue"
+                setTextColor(secondaryText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(12), dp(12), dp(4))
+                setOnClickListener {
+                    neuralOverrideUntilMs = System.currentTimeMillis() + NEURAL_OVERRIDE_COOLDOWN_MS
+                    dismissOverlayOnMain()
+                    serviceScope.launch {
+                        neuralRepo.recordProtectionFeedback(
+                            packageName = packageName,
+                            displayName = platformName,
+                            dismissedAsFalseAlarm = true,
+                            strictModeActive = true
+                        )
+                    }
+                }
+            }
+            card.addView(falseAlarmBtn)
 
             val cardParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1327,6 +1376,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         private const val NEURAL_NOTIFICATION_ID = 4092
         private const val INTERCEPTION_COOLDOWN_MS = 1_500L
         private const val NEURAL_ADVISORY_COOLDOWN_MS = 15L * 60_000L
+        private const val NEURAL_OVERRIDE_COOLDOWN_MS = 15L * 60_000L
+        private const val CLEAN_CHECK_INTERVAL_MS = 10L * 60_000L
         private const val TIMER_FLUSH_INTERVAL_MS = 10_000L
         private const val STRICT_TIMER_FLUSH_INTERVAL_MS = 5_000L
         private const val MAX_TRAVERSAL_DEPTH = 24

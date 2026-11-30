@@ -36,16 +36,24 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +75,8 @@ fun SettingsScreen(
     onOpenVault: () -> Unit,
     onToggleAutoFreeze: (Boolean) -> Unit,
     onToggleSoundEffects: (Boolean) -> Unit,
+    onSetNeuralAutoGuardPaused: (Boolean) -> Unit,
+    onResetNeuralModel: () -> Unit,
     onCalendarPermissionResult: (Boolean) -> Unit,
     onSyncCalendar: () -> Unit,
     onOpenSyncSheet: () -> Unit,
@@ -76,6 +86,7 @@ fun SettingsScreen(
 
     val colors = AccessTokens.colors
     val context = LocalContext.current
+    var showResetNeuralDialog by remember { mutableStateOf(false) }
 
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -422,6 +433,88 @@ fun SettingsScreen(
                 }
             }
 
+            // Autonomous Neural Engine Master Control
+            item {
+                val neural = state.neuralState
+                val thresholdPct = (neural.sensitivityThreshold * 100f).toInt()
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "AUTONOMOUS NEURAL ENGINE",
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.taupe
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Psychology,
+                        title = "Neural Auto-Guard",
+                        subtitle = when {
+                            neural.autoGuardPausedByUser ->
+                                "Paused • Passive self-learning still runs quietly in the background"
+                            neural.isReady ->
+                                "Auto-armed • Calibrated at ${thresholdPct}% urge threshold"
+                            else ->
+                                "Auto-arms automatically once calibrated (${neural.eventCount}/12 signals)"
+                        },
+                        checked = !neural.autoGuardPausedByUser,
+                        testTag = "settings_neural_autoguard_switch",
+                        onCheckedChange = { enabled -> onSetNeuralAutoGuardPaused(!enabled) }
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.softSurface)
+                            .clickable { showResetNeuralDialog = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("settings_neural_reset_row"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = "Reset learned neural model",
+                                tint = colors.terracotta,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Reset Learned Model",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.espresso
+                                )
+                                Text(
+                                    text = "Clear captured signals & re-run fresh self-calibration",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.taupe
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.card)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.terracotta
+                            )
+                        }
+                    }
+                }
+            }
+
             // Policy / Mechanics Reference Summary
             item {
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
@@ -442,6 +535,42 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showResetNeuralDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetNeuralDialog = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = "Reset Neural Engine?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.espresso
+                )
+            },
+            text = {
+                Text(
+                    text = "This clears all recorded urge signals and resets the on-device neural weights. Access will automatically start learning fresh from your device history.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.taupe
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetNeuralDialog = false
+                        onResetNeuralModel()
+                    }
+                ) {
+                    Text("Reset", color = colors.terracotta)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetNeuralDialog = false }) {
+                    Text("Cancel", color = colors.espresso)
+                }
+            }
+        )
     }
 }
 
