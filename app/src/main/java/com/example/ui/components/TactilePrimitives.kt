@@ -30,12 +30,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.AccessTimeFilled
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -972,6 +974,7 @@ fun FloatingPillNavBar(
                     val icon = when (dest) {
                         AccessDestination.TODAY -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
                         AccessDestination.SHIELD -> if (selected) Icons.Rounded.Shield else Icons.Outlined.Shield
+                        AccessDestination.NEURAL -> if (selected) Icons.Rounded.Psychology else Icons.Outlined.Psychology
                         AccessDestination.VAULT -> if (selected) Icons.Rounded.AccessTimeFilled else Icons.Outlined.AccessTime
                         AccessDestination.INSIGHTS -> if (selected) Icons.Rounded.BarChart else Icons.Outlined.BarChart
                     }
