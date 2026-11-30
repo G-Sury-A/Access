@@ -31,11 +31,13 @@ import com.example.R
 import com.example.data.local.AccessDatabase
 import com.example.data.local.AccessPreferences
 import com.example.data.local.DailyWellbeingEntity
+import com.example.data.local.NeuralMaturityStage
 import com.example.data.local.PlatformCategory
 import com.example.data.local.ScheduleSource
 import com.example.data.local.ScheduleStatus
 import com.example.data.local.ScrollScheduleEntity
 import com.example.domain.AccessRepository
+import com.example.domain.NeuralRepository
 import com.example.ui.theme.AccessThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +61,9 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastInterceptionMs: Long = 0L
 
-    // Active Reels/Shorts or Strict-Day stopwatch state
+    @Volatile
+    private var lastNeuralAdvisoryMs: Long = 0L
+
     private val sessionLock = Any()
     private var activePkg: String? = null
     private var activeScheduleId: String? = null
@@ -67,7 +71,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     private var lastTickMs: Long = 0L
     private var tickerJob: Job? = null
 
-    // Accessibility Overlay Pop-up Tab state (TYPE_ACCESSIBILITY_OVERLAY — zero extra permissions needed!)
     private var overlayView: View? = null
     @Volatile
     private var isOverlayShowing: Boolean = false
@@ -85,12 +88,10 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val eventPkg = event?.packageName?.toString() ?: return
-        // Ignore events originating from our own Access overlay / app
         if (eventPkg == applicationContext.packageName) return
 
         val normalizedPkg = normalizePackage(eventPkg)
 
-        // If user left monitored apps completely, stop timers & dismiss any open pop-up overlay
         if (normalizedPkg !in SUPPORTED_PACKAGES) {
             stopAndFlushTimer()
             dismissOverlayOnMain()
@@ -108,7 +109,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             val rule = dao.getAppRule(normalizedPkg) ?: return@launch
             val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
 
-            // 1. Check if today is a Calendar-integrated STRICT LOCK-IN DAY
             val strictPeriods = dao.getStrictPeriodsSnapshot()
             val activeStrictPeriod = strictPeriods.firstOrNull { todayKey in it.startDateKey..it.endDateKey }
             if (activeStrictPeriod != null) {
@@ -116,12 +116,10 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 val dayRecord = dao.getDailyRecord(todayKey)
                 val usedStrictSec = dayRecord?.strictDayUsedSeconds ?: 0
                 if (usedStrictSec < AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS) {
-                    // Within shared 15m unscheduled pool across all 7 distracting apps
                     startOrContinueStrictDayTimer(normalizedPkg)
                     return@launch
                 }
 
-                // 15m shared Strict Day pool exhausted -> Full-app hard block + calm Lock-In popup (no Vault borrow!)
                 stopAndFlushTimer()
                 if (isOverlayShowing) return@launch
                 val currentNow = System.currentTimeMillis()
@@ -138,8 +136,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 return@launch
             }
 
-            // 2. Normal Mode: ONLY detect Reels / Shorts / Spotlight / Infinite video surfaces
-            // Instagram DMs / Home / Stories & standard YouTube videos remain 100% untouched!
             val detection = detectShortFormSurface(normalizedPkg, root)
             if (detection == SurfaceDetection.NONE) {
                 stopAndFlushTimer()
@@ -168,6 +164,47 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             val allowedByLockState = !dialLockdownActive &&
                 (!rule.strictLockdown || matchingSchedule?.source == ScheduleSource.TIME_VAULT.name)
 
+            val neuralRepo = NeuralRepository(applicationContext)
+            val neuralSnap = AccessDatabase.getInstance(applicationContext).neuralDao().getModelSnapshot()
+            if (neuralSnap != null &&
+                neuralSnap.maturityStage == NeuralMaturityStage.READY.name &&
+                neuralSnap.neuralAutoGuardEnabled
+            ) {
+                val risk = neuralRepo.predictCurrentRisk(normalizedPkg)
+                if (risk >= neuralSnap.sensitivityThreshold) {
+                    val isStrictPosture = (userState?.strictModeEnabled == true) || rule.strictLockdown
+                    val riskPct = (risk * 100f).toInt().coerceIn(0, 99)
+                    if (isStrictPosture) {
+                        stopAndFlushTimer()
+                        if (!isOverlayShowing && (now - lastInterceptionMs) >= INTERCEPTION_COOLDOWN_MS) {
+                            lastInterceptionMs = now
+                            recordBlockedAttempt(dao, rule, todayKey, now)
+                            neuralRepo.recordBackgroundVisit(
+                                packageName = normalizedPkg,
+                                displayName = rule.displayName,
+                                durationSeconds = 0,
+                                wasBlocked = true,
+                                strictModeActive = true
+                            )
+                            val topAttr = neuralRepo.getFeatureAttributions(1).firstOrNull()?.featureName ?: "learned pattern"
+                            val isDark = resolveDarkTheme()
+                            showNeuralGuardOverlayOnMain(
+                                packageName = normalizedPkg,
+                                platformName = rule.displayName,
+                                detection = detection,
+                                riskPercent = riskPct,
+                                topDriver = topAttr,
+                                isDark = isDark
+                            )
+                        }
+                        return@launch
+                    } else if ((now - lastNeuralAdvisoryMs) >= NEURAL_ADVISORY_COOLDOWN_MS) {
+                        lastNeuralAdvisoryMs = now
+                        sendNeuralAdvisoryNotification(rule.displayName, riskPct)
+                    }
+                }
+            }
+
             if (matchingSchedule != null && allowedByLockState) {
                 val effectiveUsedSeconds = if (matchingSchedule.daysOfWeekMask != 0 &&
                     matchingSchedule.lastActiveDateKey != todayKey
@@ -184,7 +221,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 3. Window Closed / Budget Exhausted -> Show tactile Impulse Borrow Pop-up Tab (2x Vault Interest!)
             stopAndFlushTimer()
             if (isOverlayShowing) return@launch
             val currentNow = System.currentTimeMillis()
@@ -274,12 +310,15 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             )
         }
         dao.upsertDailyRecord(nextDay)
+        NeuralRepository(applicationContext).recordBackgroundVisit(
+            packageName = rule.packageName,
+            displayName = rule.displayName,
+            durationSeconds = 0,
+            wasBlocked = true,
+            strictModeActive = rule.strictLockdown || (dao.getUserStateSnapshot()?.strictModeEnabled == true)
+        )
     }
 
-    /**
-     * Calm floating Pop-up Tab overlay rendered right over Reels/Shorts when scheduled time is over.
-     * Offers 2m (-4m), 5m (-10m), 10m (-20m), and 15m (-30m) at 2x Vault interest, or Stay Focused.
-     */
     private fun showImpulseBorrowOverlayOnMain(
         packageName: String,
         platformName: String,
@@ -317,7 +356,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // Monospace badge
             val badgeView = TextView(this).apply {
                 text = if (dialLockdownActive) "FOCUS LOCKDOWN ACTIVE" else "2× VAULT INTEREST • WINDOW CLOSED"
                 setTextColor(accentColor)
@@ -326,7 +364,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             }
             card.addView(badgeView)
 
-            // Title
             val titleView = TextView(this).apply {
                 text = "$platformName Paused"
                 setTextColor(primaryText)
@@ -336,7 +373,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             }
             card.addView(titleView)
 
-            // Subtitle
             val subView = TextView(this).apply {
                 text = if (dialLockdownActive) {
                     "Your Radial Dial Focus Lockdown is active. Time Vault borrowing is unavailable until the timer finishes."
@@ -424,7 +460,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 card.addView(gridRow2)
             }
 
-            // Primary escape CTA: Stay Focused (Go Back)
             val stayBtn = TextView(this).apply {
                 text = "Stay Focused (Go Back)"
                 setTextColor(pillFg)
@@ -461,10 +496,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * Strict Lock-In Day hard-block overlay shown once the shared 15m unscheduled daily pool runs out.
-     * Vault borrowing is completely disabled on Strict Days.
-     */
     private fun showStrictDayBlockedOverlayOnMain(
         platformName: String,
         periodLabel: String,
@@ -562,7 +593,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             overlayView = view
             isOverlayShowing = true
         } catch (_: Exception) {
-            // Fallback cleanly to Back navigation if system refuses overlay
             isOverlayShowing = false
             performGlobalAction(GLOBAL_ACTION_BACK)
         }
@@ -694,10 +724,12 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     }
 
     private fun stopAndFlushTimer() {
+        val flushedPkg: String?
         val scheduleToFlush: String?
         val wasStrictMode: Boolean
         val deltaSec: Int
         synchronized(sessionLock) {
+            flushedPkg = activePkg
             scheduleToFlush = activeScheduleId
             wasStrictMode = activeIsStrictDayMode
             deltaSec = if (lastTickMs > 0L) {
@@ -718,6 +750,18 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                     persistStrictDaySeconds(deltaSec)
                 } else if (scheduleToFlush != null) {
                     persistShortFormSeconds(scheduleToFlush, deltaSec)
+                }
+                if (deltaSec >= 5 && flushedPkg != null) {
+                    val dao = AccessDatabase.getInstance(applicationContext).accessDao()
+                    val rule = dao.getAppRule(flushedPkg)
+                    val userState = dao.getUserStateSnapshot()
+                    NeuralRepository(applicationContext).recordBackgroundVisit(
+                        packageName = flushedPkg,
+                        displayName = rule?.displayName ?: flushedPkg,
+                        durationSeconds = deltaSec,
+                        wasBlocked = false,
+                        strictModeActive = wasStrictMode || (userState?.strictModeEnabled == true)
+                    )
                 }
             }
         }
@@ -1112,6 +1156,141 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun showNeuralGuardOverlayOnMain(
+        packageName: String,
+        platformName: String,
+        detection: SurfaceDetection,
+        riskPercent: Int,
+        topDriver: String,
+        isDark: Boolean
+    ) {
+        mainHandler.post {
+            if (isOverlayShowing) return@post
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+
+            val bgScrim = if (isDark) Color.parseColor("#CC12100E") else Color.parseColor("#992B1B16")
+            val cardBg = if (isDark) Color.parseColor("#1C1917") else Color.parseColor("#FFFFFF")
+            val cardStroke = if (isDark) Color.parseColor("#2A2522") else Color.parseColor("#E6E6E5")
+            val primaryText = if (isDark) Color.parseColor("#F3EFEA") else Color.parseColor("#2B1B16")
+            val secondaryText = if (isDark) Color.parseColor("#9C8F88") else Color.parseColor("#6B5B53")
+            val accentColor = if (isDark) Color.parseColor("#C86D5B") else Color.parseColor("#AC5F4F")
+            val pillBg = if (isDark) Color.parseColor("#F3EFEA") else Color.parseColor("#020202")
+            val pillFg = if (isDark) Color.parseColor("#12100E") else Color.parseColor("#FFFFFF")
+
+            val rootFrame = FrameLayout(this).apply {
+                setBackgroundColor(bgScrim)
+                setPadding(dp(20), dp(24), dp(20), dp(24))
+            }
+
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(22), dp(22), dp(22), dp(22))
+                background = GradientDrawable().apply {
+                    setColor(cardBg)
+                    cornerRadius = dp(28).toFloat()
+                    setStroke(dp(1), cardStroke)
+                }
+            }
+
+            val badgeView = TextView(this).apply {
+                text = "NEURAL AUTO-GUARD • ${riskPercent}% URGE RISK"
+                setTextColor(accentColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.MONOSPACE
+            }
+            card.addView(badgeView)
+
+            val titleView = TextView(this).apply {
+                text = "$platformName Paused"
+                setTextColor(primaryText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(0, dp(6), 0, dp(4))
+            }
+            card.addView(titleView)
+
+            val subView = TextView(this).apply {
+                text = "Your on-device neural model detected a high-urge window driven by: $topDriver."
+                setTextColor(secondaryText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setPadding(0, 0, 0, dp(18))
+            }
+            card.addView(subView)
+
+            val closeBtn = TextView(this).apply {
+                text = "Return to Calm"
+                setTextColor(pillFg)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = GradientDrawable().apply {
+                    setColor(pillBg)
+                    cornerRadius = dp(999).toFloat()
+                }
+                setOnClickListener {
+                    dismissOverlayOnMain()
+                    navigateBackFromShortForm(packageName, detection)
+                }
+            }
+            card.addView(closeBtn)
+
+            val cardParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+            rootFrame.addView(card, cardParams)
+
+            val windowParams = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+
+            try {
+                wm.addView(rootFrame, windowParams)
+                overlayView = rootFrame
+                isOverlayShowing = true
+            } catch (_: Exception) {
+                overlayView = null
+                isOverlayShowing = false
+            }
+        }
+    }
+
+    private fun sendNeuralAdvisoryNotification(platformName: String, riskPercent: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            102,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Not the best time for $platformName")
+            .setContentText("Neural Engine detects a ${riskPercent}% urge window right now.")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        manager.notify(NEURAL_NOTIFICATION_ID, notification)
+    }
+
     private fun sendCalmInterventionNotification(platformName: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -1145,7 +1324,9 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     companion object {
         private const val CHANNEL_ID = "access_scroll_shield"
         private const val NOTIFICATION_ID = 4091
+        private const val NEURAL_NOTIFICATION_ID = 4092
         private const val INTERCEPTION_COOLDOWN_MS = 1_500L
+        private const val NEURAL_ADVISORY_COOLDOWN_MS = 15L * 60_000L
         private const val TIMER_FLUSH_INTERVAL_MS = 10_000L
         private const val STRICT_TIMER_FLUSH_INTERVAL_MS = 5_000L
         private const val MAX_TRAVERSAL_DEPTH = 24

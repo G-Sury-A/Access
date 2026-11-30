@@ -8,6 +8,11 @@ import com.example.data.local.AccessAchievement
 import com.example.data.local.AccessPrefsSnapshot
 import com.example.data.local.DailyWellbeingEntity
 import com.example.data.local.MonitoredAppRuleEntity
+import com.example.data.local.NeuralEventSource
+import com.example.data.local.NeuralMaturityStage
+import com.example.data.local.NeuralOutcome
+import com.example.data.local.NeuralPlaceTag
+import com.example.data.local.NeuralTrigger
 import com.example.data.local.PlatformCategory
 import com.example.data.local.ScheduleSource
 import com.example.data.local.ScheduleStatus
@@ -18,7 +23,9 @@ import com.example.data.local.TimeVaultEntryEntity
 import com.example.data.local.UserWellbeingStateEntity
 import com.example.data.local.VaultLotEntity
 import com.example.domain.AccessRepository
+import com.example.domain.NeuralRepository
 import com.example.domain.ScheduleCreationResult
+import com.example.neural.NeuralUiState
 import com.example.service.AccessSoundEngine
 import com.example.service.CalendarScheduleBridge
 import com.example.service.UsageStatsTracker
@@ -43,6 +50,7 @@ import kotlin.math.ceil
 enum class AccessDestination(val route: String, val label: String) {
     TODAY("today", "Today"),
     SHIELD("shield", "Shield"),
+    NEURAL("neural", "Neural"),
     VAULT("vault", "Vault"),
     INSIGHTS("insights", "Insights")
 }
@@ -89,7 +97,8 @@ data class AccessUiState(
     val cloudUserName: String? = null,
     val cloudUid: String? = null,
     val syncStatus: SyncStatus = SyncStatus.Idle,
-    val feedbackMessage: String? = null
+    val feedbackMessage: String? = null,
+    val neuralState: NeuralUiState = NeuralUiState()
 ) {
     val todayScheduledAllowanceMinutes: Int
         get() = AccessRepository.computeScheduledMinutesForDate(
@@ -151,10 +160,6 @@ data class AccessUiState(
     val todayShortFormSeconds: Int
         get() = todayRecord.shortFormSecondsTracked
 
-    /**
-     * Exact total time scrolled today (in seconds) for the Today Scroll Meter.
-     * Combines precise Reels/Shorts stopwatch, Strict Day shared tracker, and daily scrolled minutes.
-     */
     val scrolledTodaySeconds: Int
         get() = maxOf(
             todayRecord.shortFormSecondsTracked,
@@ -162,9 +167,6 @@ data class AccessUiState(
             todayRecord.scrolledMinutes * 60
         )
 
-    /**
-     * Active Strict Lock-In Period covering today (if any).
-     */
     val activeStrictPeriodToday: StrictPeriodEntity?
         get() {
             val todayKey = AccessRepository.dateKeyForOffset(0)
@@ -178,9 +180,6 @@ data class AccessUiState(
         get() = (AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS - todayRecord.strictDayUsedSeconds)
             .coerceIn(0, AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS)
 
-    /**
-     * FIFO Vault breakdown: expiring saved minutes (7-day life) vs permanent rewards (never expire).
-     */
     val expiringSavedVaultMinutes: Int
         get() = vaultLots
             .filter { !it.isReward && it.expiresAtMs != null && it.expiresAtMs > nowClockMs && it.remainingMinutes > 0 }
@@ -400,6 +399,12 @@ data class AccessUiState(
 class AccessViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = AccessRepository(application.applicationContext)
+    private val neuralRepository = NeuralRepository(application.applicationContext)
+    private val neuralIsTraining = MutableStateFlow(false)
+    private val neuralCurve = MutableStateFlow<List<Float>>(emptyList())
+    private val neuralAttributions = MutableStateFlow<List<com.example.neural.FeatureAttribution>>(emptyList())
+    private val neuralInsights = MutableStateFlow<List<String>>(emptyList())
+    private val neuralCurrentRisk = MutableStateFlow(0)
 
     private val selectedDateKey = MutableStateFlow(AccessRepository.dateKeyForOffset(0))
     private val selectedCategory = MutableStateFlow(PlatformCategory.SHORT_FORM)
@@ -467,12 +472,58 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         CloudMetaBundle(user, sync, feedback)
     }
 
+    private val neuralMetaFlow = combine(
+        neuralIsTraining,
+        neuralCurrentRisk,
+        neuralCurve,
+        neuralAttributions,
+        neuralInsights
+    ) { isTraining, risk, curve, attrs, insights ->
+        NeuralMetaBundle(isTraining, risk, curve, attrs, insights)
+    }
+
+    private val neuralStateFlow = combine(
+        neuralRepository.modelSnapshotFlow,
+        neuralRepository.recentEventsFlow,
+        neuralMetaFlow
+    ) { snap, events, meta ->
+        val stage = NeuralMaturityStage.entries.firstOrNull { it.name == snap?.maturityStage }
+            ?: NeuralMaturityStage.OBSERVING
+        val place = NeuralPlaceTag.entries.firstOrNull { it.name == snap?.activePlaceTag }
+            ?: NeuralPlaceTag.UNTAGGED
+        val posCount = snap?.positiveCount ?: events.count {
+            it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name
+        }
+        val negCount = snap?.negativeCount ?: (events.size - posCount)
+        NeuralUiState(
+            currentRiskPercent = meta.riskPercent,
+            maturityStage = stage,
+            eventCount = snap?.totalSamples ?: events.size,
+            positiveCount = posCount,
+            negativeCount = negCount,
+            totalEpochs = snap?.totalEpochs ?: 0,
+            latestLoss = snap?.latestLoss ?: 0f,
+            valAccuracy = snap?.valAccuracy ?: 0f,
+            neuralAutoGuardEnabled = snap?.neuralAutoGuardEnabled ?: false,
+            hourlyRiskCurve = meta.curve,
+            featureAttributions = meta.attributions,
+            insights = meta.insights,
+            recentEvents = events,
+            activePlaceTag = place,
+            isTraining = meta.isTraining,
+            sensitivityThreshold = snap?.sensitivityThreshold ?: 0.65f
+        )
+    }
+
     val uiState: StateFlow<AccessUiState> = combine(
         coreDataFlow,
         extraVaultFlow,
         uiSelectionFlow,
-        cloudMetaFlow
-    ) { core, extra, sel, cloud ->
+        cloudMetaFlow,
+        neuralStateFlow
+    ) { core, extra, sel, cloud, neural ->
+        val strictNow = core.userState.strictModeEnabled ||
+            extra.strictPeriods.any { AccessRepository.dateKeyForOffset(0) in it.startDateKey..it.endDateKey }
         AccessUiState(
             selectedDateKey = sel.dateKey,
             dateStrip = buildFiveDayStrip(),
@@ -493,7 +544,8 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             cloudUserName = cloud.user?.displayName,
             cloudUid = cloud.user?.uid,
             syncStatus = cloud.sync,
-            feedbackMessage = cloud.feedback
+            feedbackMessage = cloud.feedback,
+            neuralState = neural.copy(strictModeActive = strictNow)
         )
     }.stateIn(
         scope = viewModelScope,
@@ -505,9 +557,10 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         Firebase.auth.addAuthStateListener(authListener)
         viewModelScope.launch {
             repository.ensureInitialized()
+            neuralRepository.ensureNetworkLoaded()
+            refreshNeuralAnalytics()
             refreshSystemPermissions(getApplication())
         }
-        // Lightweight 1-second clock loop for Focus Lockdown, Vault expiry, and window auto-settlement
         viewModelScope.launch {
             var tickCount = 0
             while (isActive) {
@@ -554,7 +607,6 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                // Every 30s sweep 7-day expired Vault lots
                 if (tickCount % 30 == 0) {
                     val expired = repository.purgeExpiredVaultLots(now)
                     if (expired > 0) {
@@ -710,9 +762,6 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * Triggered from the in-app Impulse Borrow Pop-up Tab (2x Vault Interest).
-     */
     fun borrowImpulseMinutes(
         targetPackage: String,
         targetName: String,
@@ -943,6 +992,109 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         feedbackMessage.value = null
     }
 
+    fun logUrgeEvent(
+        targetPackage: String,
+        targetName: String,
+        place: NeuralPlaceTag,
+        coarseAreaLabel: String,
+        trigger: NeuralTrigger,
+        outcome: NeuralOutcome,
+        durationSeconds: Int,
+        intensity: Int,
+        note: String
+    ) {
+        viewModelScope.launch {
+            neuralIsTraining.value = true
+            val strictActive = uiState.value.userState.strictModeEnabled || uiState.value.isStrictDayToday
+            neuralRepository.recordUrgeEvent(
+                targetPackage = targetPackage,
+                targetDisplayName = targetName,
+                placeTag = place,
+                coarseAreaLabel = coarseAreaLabel,
+                trigger = trigger,
+                sessionDurationSeconds = durationSeconds,
+                urgeIntensity = intensity,
+                outcome = outcome,
+                strictModeActive = strictActive,
+                source = NeuralEventSource.MANUAL_JOURNAL,
+                note = note
+            )
+            refreshNeuralAnalytics()
+            neuralIsTraining.value = false
+            AccessSoundEngine.playDialTick(0.8f)
+            feedbackMessage.value = "Urge logged & neural model updated"
+        }
+    }
+
+    fun trainNeuralModel() {
+        viewModelScope.launch {
+            neuralIsTraining.value = true
+            val res = neuralRepository.trainModel(epochs = 25)
+            refreshNeuralAnalytics()
+            neuralIsTraining.value = false
+            AccessSoundEngine.playDialTick(0.9f)
+            feedbackMessage.value = if (res != null) {
+                "Trained ${res.epochsRun} epochs • ${(res.valAccuracy * 100).toInt()}% val accuracy"
+            } else {
+                "Need at least 4 balanced events to train"
+            }
+        }
+    }
+
+    fun toggleNeuralAutoGuard(enabled: Boolean) {
+        viewModelScope.launch {
+            val ok = neuralRepository.toggleNeuralAutoGuard(enabled)
+            if (ok) {
+                AccessSoundEngine.playShieldSnap(enabled)
+                feedbackMessage.value = if (enabled) "Neural Auto-Guard armed" else "Neural Auto-Guard paused"
+            } else {
+                feedbackMessage.value = "Model needs 30 balanced events & >= 72% accuracy first"
+            }
+        }
+    }
+
+    fun updateNeuralPlaceTag(place: NeuralPlaceTag) {
+        viewModelScope.launch {
+            neuralRepository.updateActivePlaceTag(place)
+            refreshNeuralAnalytics()
+            AccessSoundEngine.playDialTick(0.5f)
+            feedbackMessage.value = "Context set to ${place.label}"
+        }
+    }
+
+    fun updateNeuralSensitivity(threshold: Float) {
+        viewModelScope.launch {
+            neuralRepository.updateSensitivityThreshold(threshold)
+        }
+    }
+
+    fun deleteNeuralEvent(eventId: String) {
+        viewModelScope.launch {
+            neuralRepository.deleteEvent(eventId)
+            refreshNeuralAnalytics()
+            feedbackMessage.value = "Event removed & model retrained"
+        }
+    }
+
+    fun tagNeuralEvent(eventId: String, place: NeuralPlaceTag?, trigger: NeuralTrigger?) {
+        viewModelScope.launch {
+            neuralIsTraining.value = true
+            neuralRepository.tagBackgroundEvent(eventId, place, trigger)
+            refreshNeuralAnalytics()
+            neuralIsTraining.value = false
+            AccessSoundEngine.playDialTick(0.7f)
+            feedbackMessage.value = "Context enriched & model updated"
+        }
+    }
+
+    private suspend fun refreshNeuralAnalytics() {
+        val risk = neuralRepository.predictCurrentRisk()
+        neuralCurrentRisk.value = (risk * 100f).toInt().coerceIn(0, 100)
+        neuralCurve.value = neuralRepository.get24HourRiskCurve()
+        neuralAttributions.value = neuralRepository.getFeatureAttributions()
+        neuralInsights.value = neuralRepository.generateInsights()
+    }
+
     private fun buildFiveDayStrip(): List<DayStripItem> {
         val dayFmt = SimpleDateFormat("EEE", Locale.US)
         val numFmt = SimpleDateFormat("d", Locale.US)
@@ -1004,5 +1156,13 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         val user: FirebaseUser?,
         val sync: SyncStatus,
         val feedback: String?
+    )
+
+    private data class NeuralMetaBundle(
+        val isTraining: Boolean,
+        val riskPercent: Int,
+        val curve: List<Float>,
+        val attributions: List<com.example.neural.FeatureAttribution>,
+        val insights: List<String>
     )
 }
