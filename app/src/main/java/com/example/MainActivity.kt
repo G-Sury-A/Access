@@ -49,6 +49,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.components.FloatingPillNavBar
 import com.example.ui.screens.CloudSyncSheetContent
 import com.example.ui.screens.InsightsRewardsScreen
+import com.example.ui.screens.NeuralEngineScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ShieldControlScreen
 import com.example.ui.screens.TimeVaultScreen
@@ -186,7 +187,8 @@ fun AccessRootApp(
                         onToggleStrictMode = viewModel::toggleGlobalStrictMode,
                         onOpenSettings = { showSettings = true },
                         onNavigateToVault = { currentDestination = AccessDestination.VAULT },
-                        onNavigateToShield = { currentDestination = AccessDestination.SHIELD }
+                        onNavigateToShield = { currentDestination = AccessDestination.SHIELD },
+                        onNavigateToNeural = { currentDestination = AccessDestination.NEURAL }
                     )
 
                     AccessDestination.SHIELD -> ShieldControlScreen(
@@ -213,6 +215,19 @@ fun AccessRootApp(
                         onBankTodaysUnused = viewModel::bankTodaysUnusedAllowance,
                         onCreateStrictPeriod = viewModel::createStrictPeriod,
                         onDeleteStrictPeriod = viewModel::deleteStrictPeriod,
+                        onOpenSettings = { showSettings = true }
+                    )
+
+                    AccessDestination.NEURAL -> NeuralEngineScreen(
+                        neuralState = state.neuralState,
+                        strictModeActive = state.userState.strictModeEnabled || state.isStrictDayToday,
+                        onLogUrge = viewModel::logUrgeEvent,
+                        onTrainNow = viewModel::trainNeuralModel,
+                        onToggleAutoGuard = viewModel::toggleNeuralAutoGuard,
+                        onUpdatePlaceTag = viewModel::updateNeuralPlaceTag,
+                        onUpdateSensitivity = viewModel::updateNeuralSensitivity,
+                        onDeleteEvent = viewModel::deleteNeuralEvent,
+                        onTagEvent = viewModel::tagNeuralEvent,
                         onOpenSettings = { showSettings = true }
                     )
 

@@ -15,13 +15,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TimeVaultEntryEntity::class,
         VaultLotEntity::class,
         StrictPeriodEntity::class,
-        UserWellbeingStateEntity::class
+        UserWellbeingStateEntity::class,
+        UrgeTelemetryEvent::class,
+        NeuralModelSnapshot::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AccessDatabase : RoomDatabase() {
     abstract fun accessDao(): AccessDao
+    abstract fun neuralDao(): NeuralDao
 
     companion object {
         @Volatile
@@ -83,6 +86,57 @@ abstract class AccessDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `urge_telemetry_events` (
+                        `id` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        `hourOfDay` INTEGER NOT NULL,
+                        `dayOfWeek` INTEGER NOT NULL,
+                        `targetPackage` TEXT NOT NULL,
+                        `targetDisplayName` TEXT NOT NULL,
+                        `placeTag` TEXT NOT NULL,
+                        `coarseAreaLabel` TEXT NOT NULL,
+                        `trigger` TEXT NOT NULL,
+                        `sessionDurationSeconds` INTEGER NOT NULL,
+                        `gapMinutes` REAL NOT NULL,
+                        `burst60m` INTEGER NOT NULL,
+                        `urgeIntensity` INTEGER NOT NULL,
+                        `outcome` TEXT NOT NULL,
+                        `strictModeActive` INTEGER NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `note` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `neural_model_snapshots` (
+                        `id` INTEGER NOT NULL,
+                        `architecture` TEXT NOT NULL,
+                        `weightsJson` TEXT NOT NULL,
+                        `totalSamples` INTEGER NOT NULL,
+                        `positiveCount` INTEGER NOT NULL,
+                        `negativeCount` INTEGER NOT NULL,
+                        `totalEpochs` INTEGER NOT NULL,
+                        `latestLoss` REAL NOT NULL,
+                        `valAccuracy` REAL NOT NULL,
+                        `maturityStage` TEXT NOT NULL,
+                        `neuralAutoGuardEnabled` INTEGER NOT NULL,
+                        `lastTrainedMs` INTEGER NOT NULL,
+                        `activePlaceTag` TEXT NOT NULL,
+                        `activePlaceUpdatedMs` INTEGER NOT NULL,
+                        `sensitivityThreshold` REAL NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AccessDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -90,7 +144,7 @@ abstract class AccessDatabase : RoomDatabase() {
                     AccessDatabase::class.java,
                     "access_wellbeing.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
