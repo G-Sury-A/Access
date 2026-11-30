@@ -1,0 +1,6 @@
+{
+  "name": "Access",
+  "description": "Anti-scrolling and intentional digital wellbeing instrument with active Reels and Shorts blocking, Time Vault scheduling, streaks, and optional Google cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

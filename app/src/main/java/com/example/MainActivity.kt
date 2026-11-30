@@ -1,0 +1,278 @@
+package com.example
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.components.FloatingPillNavBar
+import com.example.ui.screens.CloudSyncSheetContent
+import com.example.ui.screens.InsightsRewardsScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.ShieldControlScreen
+import com.example.ui.screens.TimeVaultScreen
+import com.example.ui.screens.TodayDashboardScreen
+import com.example.ui.theme.AccessMonoStyles
+import com.example.ui.theme.AccessTheme
+import com.example.ui.theme.AccessThemeMode
+import com.example.ui.theme.AccessTokens
+import com.example.ui.theme.MatteStoneCanvas
+import com.example.ui.theme.SmokedBasaltCanvas
+import com.example.viewmodel.AccessDestination
+import com.example.viewmodel.AccessViewModel
+import kotlinx.coroutines.delay
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            AccessRootHost(activity = this)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AccessRootHost(
+    activity: ComponentActivity,
+    viewModel: AccessViewModel = viewModel()
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (state.prefs.themeMode) {
+        AccessThemeMode.SYSTEM -> systemDark
+        AccessThemeMode.LIGHT -> false
+        AccessThemeMode.DARK -> true
+    }
+
+    // Dynamically sync status & navigation bar edge-to-edge colors with Nocturnal Dark vs Daylight mode
+    DisposableEffect(isDark) {
+        val barColor = if (isDark) SmokedBasaltCanvas.toArgb() else MatteStoneCanvas.toArgb()
+        val style = if (isDark) {
+            SystemBarStyle.dark(barColor)
+        } else {
+            SystemBarStyle.light(barColor, barColor)
+        }
+        activity.enableEdgeToEdge(
+            statusBarStyle = style,
+            navigationBarStyle = style
+        )
+        onDispose {}
+    }
+
+    AccessTheme(themeMode = state.prefs.themeMode) {
+        AccessRootApp(viewModel = viewModel)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AccessRootApp(
+    viewModel: AccessViewModel
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val colors = AccessTokens.colors
+
+    var currentDestination by rememberSaveable { mutableStateOf(AccessDestination.TODAY) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showSyncSheet by remember { mutableStateOf(false) }
+
+    // Request notification permission cleanly on API 33+ for calm shield intervention alerts
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = {}
+    )
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Refresh real UsageStats, Calendar & Accessibility Service state whenever returning from System Settings
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshSystemPermissions(context)
+    }
+
+    // Auto-dismiss calm status banner after 3.2 seconds
+    LaunchedEffect(state.feedbackMessage) {
+        if (state.feedbackMessage != null) {
+            delay(3200L)
+            viewModel.clearFeedback()
+        }
+    }
+
+    // Predictive back handling: close Settings first, otherwise return to Today tab
+    BackHandler(enabled = !showSettings && currentDestination != AccessDestination.TODAY) {
+        currentDestination = AccessDestination.TODAY
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (showSettings) {
+            SettingsScreen(
+                state = state,
+                onBack = { showSettings = false },
+                onSelectThemeMode = viewModel::setThemeMode,
+                onOpenVault = {
+                    showSettings = false
+                    currentDestination = AccessDestination.VAULT
+                },
+                onToggleAutoFreeze = viewModel::toggleAutoFreeze,
+                onToggleSoundEffects = viewModel::toggleSoundEffects,
+                onCalendarPermissionResult = { granted ->
+                    viewModel.onCalendarPermissionResult(context, granted)
+                },
+                onSyncCalendar = { viewModel.syncFromDeviceCalendar() },
+                onOpenSyncSheet = { showSyncSheet = true }
+            )
+        } else {
+            Crossfade(
+                targetState = currentDestination,
+                label = "access_destination_crossfade"
+            ) { destination ->
+                when (destination) {
+                    AccessDestination.TODAY -> TodayDashboardScreen(
+                        state = state,
+                        onSelectDate = viewModel::selectDate,
+                        onSelectCategory = viewModel::selectCategory,
+                        onToggleStrictMode = viewModel::toggleGlobalStrictMode,
+                        onOpenSettings = { showSettings = true },
+                        onNavigateToVault = { currentDestination = AccessDestination.VAULT },
+                        onNavigateToShield = { currentDestination = AccessDestination.SHIELD }
+                    )
+
+                    AccessDestination.SHIELD -> ShieldControlScreen(
+                        state = state,
+                        onTogglePlatformShield = viewModel::togglePlatformShield,
+                        onTogglePlatformLockdown = viewModel::togglePlatformStrictLockdown,
+                        onStartFocusLockdown = viewModel::startFocusLockdownFromDial,
+                        onCancelFocusLockdown = viewModel::cancelFocusLockdownEarly,
+                        onTestInterception = viewModel::testShieldInterception,
+                        onBorrowImpulse = viewModel::borrowImpulseMinutes,
+                        onOpenSettings = { showSettings = true }
+                    )
+
+                    AccessDestination.VAULT -> TimeVaultScreen(
+                        state = state,
+                        onCalendarPermissionResult = { granted ->
+                            viewModel.onCalendarPermissionResult(context, granted)
+                        },
+                        onSyncCalendar = { viewModel.syncFromDeviceCalendar() },
+                        onCreateCalendarSchedule = viewModel::createCalendarSchedule,
+                        onStartVaultWindowNow = viewModel::startVaultWindowNow,
+                        onEndWindowEarly = viewModel::endWindowEarlyAndBank,
+                        onDeleteSchedule = viewModel::deleteSchedule,
+                        onBankTodaysUnused = viewModel::bankTodaysUnusedAllowance,
+                        onCreateStrictPeriod = viewModel::createStrictPeriod,
+                        onDeleteStrictPeriod = viewModel::deleteStrictPeriod,
+                        onOpenSettings = { showSettings = true }
+                    )
+
+                    AccessDestination.INSIGHTS -> InsightsRewardsScreen(
+                        state = state,
+                        onClaimAchievement = viewModel::claimAchievement,
+                        onRedeemStreakFreeze = viewModel::redeemStreakFreeze,
+                        onOpenSettings = { showSettings = true }
+                    )
+                }
+            }
+
+            // Floating centered pill navigation bar (4 tabs kept clean)
+            FloatingPillNavBar(
+                current = currentDestination,
+                onSelect = { currentDestination = it },
+                unclaimedRewardCount = state.unclaimedAchievementCount,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
+
+        // Calm floating feedback pill at top
+        AnimatedVisibility(
+            visible = state.feedbackMessage != null,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 8.dp, start = 20.dp, end = 20.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = colors.matteBlack,
+                shadowElevation = 8.dp
+            ) {
+                Text(
+                    text = state.feedbackMessage ?: "",
+                    style = AccessMonoStyles.TelemetrySmall,
+                    color = colors.onMatteBlack,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
+                )
+            }
+        }
+    }
+
+    if (showSyncSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSyncSheet = false },
+            sheetState = sheetState,
+            containerColor = colors.card,
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+        ) {
+            CloudSyncSheetContent(
+                state = state,
+                onSignedIn = viewModel::onGoogleSignedIn,
+                onSignedOut = viewModel::onGoogleSignedOut,
+                onTriggerSync = viewModel::triggerCloudSync
+            )
+        }
+    }
+}

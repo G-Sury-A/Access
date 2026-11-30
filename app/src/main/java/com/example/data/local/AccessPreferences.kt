@@ -1,0 +1,70 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.AccessThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.accessDataStore by preferencesDataStore(name = "access_preferences")
+
+data class AccessPrefsSnapshot(
+    val autoFreezeEnabled: Boolean = true,
+    val soundEffectsEnabled: Boolean = true,
+    val lastCloudSyncMs: Long = 0L,
+    val setupBannerDismissed: Boolean = false,
+    val themeMode: AccessThemeMode = AccessThemeMode.SYSTEM
+)
+
+class AccessPreferences(private val context: Context) {
+
+    private object Keys {
+        val AUTO_FREEZE = booleanPreferencesKey("auto_freeze_enabled")
+        val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
+        val LAST_CLOUD_SYNC = longPreferencesKey("last_cloud_sync_ms")
+        val SETUP_DISMISSED = booleanPreferencesKey("setup_banner_dismissed")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+    }
+
+    val prefsFlow: Flow<AccessPrefsSnapshot> = context.accessDataStore.data.map { prefs ->
+        val rawTheme = prefs[Keys.THEME_MODE]
+        val parsedTheme = AccessThemeMode.entries.firstOrNull { it.name == rawTheme }
+            ?: AccessThemeMode.SYSTEM
+        AccessPrefsSnapshot(
+            autoFreezeEnabled = prefs[Keys.AUTO_FREEZE] ?: true,
+            soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
+            lastCloudSyncMs = prefs[Keys.LAST_CLOUD_SYNC] ?: 0L,
+            setupBannerDismissed = prefs[Keys.SETUP_DISMISSED] ?: false,
+            themeMode = parsedTheme
+        )
+    }
+
+    suspend fun getThemeModeSnapshot(): AccessThemeMode {
+        return prefsFlow.first().themeMode
+    }
+
+    suspend fun setAutoFreezeEnabled(enabled: Boolean) {
+        context.accessDataStore.edit { it[Keys.AUTO_FREEZE] = enabled }
+    }
+
+    suspend fun setSoundEffectsEnabled(enabled: Boolean) {
+        context.accessDataStore.edit { it[Keys.SOUND_EFFECTS] = enabled }
+    }
+
+    suspend fun setLastCloudSyncMs(epochMs: Long) {
+        context.accessDataStore.edit { it[Keys.LAST_CLOUD_SYNC] = epochMs }
+    }
+
+    suspend fun setSetupBannerDismissed(dismissed: Boolean) {
+        context.accessDataStore.edit { it[Keys.SETUP_DISMISSED] = dismissed }
+    }
+
+    suspend fun setThemeMode(mode: AccessThemeMode) {
+        context.accessDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+}

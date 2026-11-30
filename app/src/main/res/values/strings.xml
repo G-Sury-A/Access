@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Access</string>
+    <string name="accessibility_service_label">Access Scroll Shield</string>
+    <string name="accessibility_service_description">Detects short-form video feeds (Reels, Shorts, TikTok, Spotlight) and infinite feeds outside your scheduled scroll windows so Access can gently step you back.</string>
+    <string name="nav_today">Today</string>
+    <string name="nav_shield">Shield</string>
+    <string name="nav_vault">Vault</string>
+    <string name="nav_insights">Insights</string>
+    <string name="strict_mode">Strict Mode</string>
+    <string name="short_form_label">Short-Form</string>
+    <string name="feeds_label">Feeds</string>
+    <string name="time_reclaimed">Time Reclaimed</string>
+    <string name="scrolls_blocked">Scrolls Blocked</string>
+    <string name="focus_streak">Focus Streak</string>
+    <string name="time_vault">Time Vault</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sync_now">Sync Now</string>
+    <string name="sign_out">Sign Out</string>
+</resources>

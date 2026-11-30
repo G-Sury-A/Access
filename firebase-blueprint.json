@@ -1,0 +1,116 @@
+{
+  "entities": {
+    "UserWellbeingProfile": {
+      "title": "UserWellbeingProfile",
+      "description": "Synced wellbeing profile storing daily limit, Time Vault balance, streak progress, freezes, and unlocked material badges.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID matching path userId" },
+        "dailyLimitMinutes": { "type": "integer", "description": "Daily base scroll allowance in minutes (10-240)" },
+        "vaultBalanceMinutes": { "type": "integer", "description": "Saved minutes banked in the Time Vault" },
+        "currentStreak": { "type": "integer", "description": "Consecutive days honoring limits and schedules" },
+        "longestStreak": { "type": "integer", "description": "All-time longest daily streak" },
+        "streakFreezes": { "type": "integer", "description": "Available Streak Freeze tokens" },
+        "focusPoints": { "type": "integer", "description": "Earned focus reward points" },
+        "strictModeEnabled": { "type": "boolean", "description": "Whether global Deep Focus lockdown mode is active" },
+        "unlockedBadges": { "type": "array", "description": "Bounded list of unlocked material badge identifiers" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "dailyLimitMinutes", "vaultBalanceMinutes", "currentStreak", "longestStreak", "streakFreezes", "focusPoints", "strictModeEnabled", "unlockedBadges", "createdAt", "updatedAt"]
+    },
+    "CloudAppRule": {
+      "title": "CloudAppRule",
+      "description": "Per-platform Reels, Shorts, or infinite feed shield rule.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "packageName": { "type": "string", "description": "Android package name of monitored platform" },
+        "displayName": { "type": "string", "description": "Display label for the platform" },
+        "category": { "type": "string", "enum": ["SHORT_FORM", "FEEDS"], "description": "Platform category" },
+        "shieldEnabled": { "type": "boolean", "description": "Whether active blocking is enabled" },
+        "strictLockdown": { "type": "boolean", "description": "Whether strict lockdown frost veil is active" },
+        "dailyCapMinutes": { "type": "integer", "description": "Per-app daily minute cap" },
+        "blockedCount": { "type": "integer", "description": "Cumulative blocked scroll attempts" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "packageName", "displayName", "category", "shieldEnabled", "strictLockdown", "dailyCapMinutes", "blockedCount", "createdAt", "updatedAt"]
+    },
+    "CloudScrollSchedule": {
+      "title": "CloudScrollSchedule",
+      "description": "Intentional scheduled scroll window funded by daily allowance or Time Vault.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "targetPackage": { "type": "string", "description": "Target social package name" },
+        "targetName": { "type": "string", "description": "Human-readable target platform name" },
+        "category": { "type": "string", "enum": ["SHORT_FORM", "FEEDS"], "description": "Platform category" },
+        "startEpochMs": { "type": "integer", "description": "Scheduled start epoch milliseconds" },
+        "durationMinutes": { "type": "integer", "description": "Scheduled window duration in minutes" },
+        "source": { "type": "string", "enum": ["DAILY_ALLOWANCE", "TIME_VAULT"], "description": "Budget source for this window" },
+        "status": { "type": "string", "enum": ["UPCOMING", "ACTIVE", "COMPLETED", "ENDED_EARLY"], "description": "Lifecycle status of the scheduled window" },
+        "bankedMinutes": { "type": "integer", "description": "Unused minutes banked if ended early" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "targetPackage", "targetName", "category", "startEpochMs", "durationMinutes", "source", "status", "bankedMinutes", "createdAt", "updatedAt"]
+    },
+    "CloudDailyRecord": {
+      "title": "CloudDailyRecord",
+      "description": "Daily screen-time, blocked volume, and recovery score summary.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "dateKey": { "type": "string", "description": "Calendar date in YYYY-MM-DD format" },
+        "dailyLimitMinutes": { "type": "integer", "description": "Daily limit for that calendar day" },
+        "scrolledMinutes": { "type": "integer", "description": "Total scrolled minutes recorded" },
+        "reclaimedMinutes": { "type": "integer", "description": "Reclaimed attention minutes" },
+        "shortFormBlocked": { "type": "integer", "description": "Blocked Reels/Shorts/TikTok attempts" },
+        "feedsBlocked": { "type": "integer", "description": "Blocked infinite feed attempts" },
+        "urgeSpikes": { "type": "integer", "description": "Count of urge spikes intercepted" },
+        "recoveryScore": { "type": "integer", "description": "Dopamine recovery score (0-100)" },
+        "settled": { "type": "boolean", "description": "Whether unused daily minutes were banked to Time Vault" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "dateKey", "dailyLimitMinutes", "scrolledMinutes", "reclaimedMinutes", "shortFormBlocked", "feedsBlocked", "urgeSpikes", "recoveryScore", "settled", "createdAt", "updatedAt"]
+    },
+    "CloudVaultEntry": {
+      "title": "CloudVaultEntry",
+      "description": "Immutable Time Vault ledger entry recording saved minute deposits and scheduled withdrawals.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "entryType": { "type": "string", "enum": ["DEPOSIT_DAILY_SAVINGS", "DEPOSIT_EARLY_END", "WITHDRAW_SCHEDULE", "REDEEM_STREAK_FREEZE"], "description": "Ledger transaction type" },
+        "deltaMinutes": { "type": "integer", "description": "Signed minute change (-240..240)" },
+        "note": { "type": "string", "description": "Human-readable ledger memo" },
+        "eventEpochMs": { "type": "integer", "description": "Client event timestamp in epoch milliseconds" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "entryType", "deltaMinutes", "note", "eventEpochMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWellbeingProfile" },
+      "description": "Owner-isolated wellbeing profile and Time Vault summary for optional cloud sync"
+    },
+    "/users/{userId}/appRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/CloudAppRule" },
+      "description": "Owner-isolated monitored platform shield configurations"
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/CloudScrollSchedule" },
+      "description": "Owner-isolated scheduled scroll windows"
+    },
+    "/users/{userId}/dailyRecords/{dateKey}": {
+      "schema": { "$ref": "#/entities/CloudDailyRecord" },
+      "description": "Owner-isolated daily telemetry and heatmap history"
+    },
+    "/users/{userId}/vaultEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/CloudVaultEntry" },
+      "description": "Owner-isolated immutable Time Vault ledger entries"
+    }
+  }
+}
