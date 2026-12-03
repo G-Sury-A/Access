@@ -295,3 +295,75 @@ test("AppRules, Schedules (terminal lock), DailyRecords, and immutable VaultEntr
   );
   await assertFails(vaultRef.update({ deltaMinutes: 200 }));
 });
+
+test("Extended Access schema: 0m schedule-driven days, 2m impulse borrows, and all 8 VaultEntryTypes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  // 0m dailyLimitMinutes allowed when no schedules exist today
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      dailyLimitMinutes: 0,
+      vaultBalanceMinutes: 20,
+      currentStreak: 1,
+      longestStreak: 1,
+      streakFreezes: 0,
+      focusPoints: 50,
+      strictModeEnabled: false,
+      unlockedBadges: ["raw_stone"],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // 2m impulse borrow schedule allowed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("schedules").doc("imp_1234").set({
+      userId: ALICE_UID,
+      targetPackage: "com.instagram.android",
+      targetName: "Instagram Reels",
+      category: "SHORT_FORM",
+      startEpochMs: Date.now() - 1000,
+      durationMinutes: 2,
+      source: "TIME_VAULT",
+      status: "ACTIVE",
+      bankedMinutes: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // All newer VaultEntryTypes succeed
+  const validTypes = [
+    ["entry_reward", "DEPOSIT_REWARD", 15],
+    ["entry_strict", "DEPOSIT_STRICT_DAY", 20],
+    ["entry_impulse", "WITHDRAW_IMPULSE_2X", -4],
+    ["entry_expired", "EXPIRED_SAVINGS", -10],
+  ];
+  for (const [id, entryType, delta] of validTypes) {
+    await assertSucceeds(
+      aliceDb.collection("users").doc(ALICE_UID).collection("vaultEntries").doc(id).set({
+        userId: ALICE_UID,
+        entryType,
+        deltaMinutes: delta,
+        note: `Test ${entryType}`,
+        eventEpochMs: Date.now() - 2000,
+        createdAt: created,
+      })
+    );
+  }
+
+  // Unknown entryType still rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("vaultEntries").doc("entry_bad").set({
+      userId: ALICE_UID,
+      entryType: "ARBITRARY_TYPE",
+      deltaMinutes: 5,
+      note: "Should fail",
+      eventEpochMs: Date.now() - 2000,
+      createdAt: created,
+    })
+  );
+});
+

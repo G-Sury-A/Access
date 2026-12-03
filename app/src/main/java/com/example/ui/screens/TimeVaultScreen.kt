@@ -48,12 +48,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.ScheduleSource
@@ -65,7 +67,12 @@ import com.example.data.local.TimeVaultEntryEntity
 import com.example.data.local.VaultEntryType
 import com.example.domain.AccessRepository
 import com.example.domain.ScheduleCreationResult
+import com.example.service.AccessHapticEngine
 import com.example.service.CalendarScheduleBridge
+import com.example.ui.components.AccessIconCircleButton
+import com.example.ui.components.AccessSecondaryPillButton
+import com.example.ui.components.AccessSegmentedControl
+import com.example.ui.components.AccessTopBar
 import com.example.ui.components.SettingsGearButton
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
@@ -75,6 +82,12 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.ceil
+
+private enum class VaultSectionTab(val label: String) {
+    WINDOWS("Windows"),
+    LOCK_IN("Lock-In"),
+    LEDGER("Ledger")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,6 +125,7 @@ fun TimeVaultScreen(
 ) {
     val colors = AccessTokens.colors
     val context = LocalContext.current
+    var activeTab by rememberSaveable { mutableStateOf(VaultSectionTab.WINDOWS) }
     var showSchedulerSheet by remember { mutableStateOf(false) }
     var schedulerStartsInVaultMode by remember { mutableStateOf(false) }
     var sheetInlineError by remember { mutableStateOf<String?>(null) }
@@ -154,73 +168,49 @@ fun TimeVaultScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Top Header (Sync button if linked + Settings Gear)
+            // Unified Header
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Time Vault",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.espresso
-                        )
-                        Text(
-                            text = "7-DAY SAVED FIFO • PERMANENT REWARDS",
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = colors.taupe
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                AccessTopBar(
+                    title = "Time Vault",
+                    subtitle = if (state.isStrictDayToday) {
+                        "LOCKED TODAY • +20M REWARD ACTIVE"
+                    } else {
+                        "7-DAY SAVED • PERMANENT REWARDS"
+                    },
+                    subtitleAccent = state.isStrictDayToday,
+                    trailing = {
                         if (state.calendarPermissionGranted) {
-                            Surface(
+                            AccessIconCircleButton(
+                                icon = Icons.Rounded.Sync,
+                                contentDescription = "Sync Calendar now",
+                                tint = colors.terracotta,
                                 onClick = onSyncCalendar,
-                                shape = CircleShape,
-                                color = colors.card,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("calendar_sync_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Sync,
-                                        contentDescription = "Sync Calendar now",
-                                        tint = colors.terracotta,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
+                                testTag = "calendar_sync_button"
+                            )
                         }
-
                         SettingsGearButton(
                             onClick = onOpenSettings,
                             hasSetupAlert = !state.accessibilityEnabled
                         )
                     }
-                }
+                )
             }
 
-            // Zero-chrome Time Vault Hero floating on matte canvas
+            // Airy Vault Hero + Clean Action Row + 3-Segment Switcher
             item {
                 val nextLot = state.nextExpiringLot
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 6.dp),
+                        .padding(top = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "BANKED MINUTES AVAILABLE",
+                        text = "BANKED BALANCE",
                         style = AccessMonoStyles.TelemetrySmall,
                         color = colors.taupe
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "${state.userState.vaultBalanceMinutes}m",
                         style = MaterialTheme.typography.displayLarge.copy(fontSize = 62.sp),
@@ -229,7 +219,7 @@ fun TimeVaultScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "SAVED (7D): ${state.expiringSavedVaultMinutes}m  •  REWARDS (PERM): ${state.permanentRewardVaultMinutes}m",
+                        text = "${state.expiringSavedVaultMinutes}m saved (7d)  •  ${state.permanentRewardVaultMinutes}m permanent",
                         style = AccessMonoStyles.TelemetrySmall,
                         color = colors.taupe,
                         modifier = Modifier.testTag("vault_fifo_breakdown")
@@ -252,450 +242,338 @@ fun TimeVaultScreen(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "${nextLot.remainingMinutes}m saved expires in ${formatExpiryCountdown(state.nextExpiryHoursLeft)} (oldest spent first)",
+                                text = "${nextLot.remainingMinutes}m expires in ${formatExpiryCountdown(state.nextExpiryHoursLeft)}",
                                 style = AccessMonoStyles.TelemetrySmall,
                                 color = colors.terracotta
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        StatusDotLabel(
-                            label = when {
-                                state.isStrictDayToday -> "Vault Locked (Strict Day)"
-                                activeNow != null -> "Window Open Now"
-                                else -> "Reels & Shorts Shielded"
-                            },
-                            dotColor = if (state.isStrictDayToday || activeNow != null) colors.terracotta else colors.sage
-                        )
-                        Text("•", color = colors.stone)
-                        Text(
-                            text = "${formatSecondsShort(state.scrolledTodaySeconds)} today",
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = colors.taupe
-                        )
-                    }
-
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Clean 3-pill tactile action row: Use Vault • + Routine • + Lock-In
+                    // Standardized 48dp Action Dock
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(
+                        AccessSecondaryPillButton(
+                            text = when {
+                                state.isStrictDayToday -> "Locked"
+                                canUseVault -> "Use Vault"
+                                else -> "Empty"
+                            },
+                            icon = if (state.isStrictDayToday) Icons.Rounded.Lock else Icons.Rounded.PlayArrow,
+                            enabled = canUseVault,
+                            containerColor = if (canUseVault) colors.terracotta else colors.softSurface,
+                            contentColor = if (canUseVault) colors.onTerracotta else colors.taupe,
                             onClick = {
                                 schedulerStartsInVaultMode = true
                                 sheetInlineError = null
                                 showSchedulerSheet = true
                             },
-                            enabled = canUseVault,
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (canUseVault) colors.terracotta else colors.softSurface,
-                            modifier = Modifier.testTag("use_vault_time_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (state.isStrictDayToday) Icons.Rounded.Lock else Icons.Rounded.PlayArrow,
-                                    contentDescription = "Use Vault time",
-                                    tint = if (canUseVault) colors.onTerracotta else colors.taupe,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = when {
-                                        state.isStrictDayToday -> "Locked"
-                                        canUseVault -> "Use Vault"
-                                        else -> "Empty"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (canUseVault) colors.onTerracotta else colors.taupe
-                                )
-                            }
-                        }
+                            modifier = Modifier.weight(1f),
+                            testTag = "use_vault_time_button"
+                        )
 
-                        Surface(
+                        AccessSecondaryPillButton(
+                            text = "Routine",
+                            icon = Icons.Rounded.CalendarMonth,
+                            containerColor = colors.card,
+                            contentColor = colors.espresso,
                             onClick = {
                                 schedulerStartsInVaultMode = false
                                 sheetInlineError = null
                                 showSchedulerSheet = true
                             },
-                            shape = RoundedCornerShape(999.dp),
-                            color = colors.card,
-                            modifier = Modifier.testTag("add_routine_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CalendarMonth,
-                                    contentDescription = "Add routine schedule",
-                                    tint = colors.espresso,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "+ Routine",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.espresso
-                                )
-                            }
-                        }
+                            modifier = Modifier.weight(1f),
+                            testTag = "add_routine_button"
+                        )
 
-                        Surface(
+                        AccessSecondaryPillButton(
+                            text = "Lock-In",
+                            icon = Icons.Rounded.Lock,
+                            containerColor = colors.matteBlack,
+                            contentColor = colors.onMatteBlack,
                             onClick = { showStrictSheet = true },
-                            shape = RoundedCornerShape(999.dp),
-                            color = colors.matteBlack,
-                            modifier = Modifier.testTag("open_strict_period_button")
+                            modifier = Modifier.weight(1f),
+                            testTag = "open_strict_period_button"
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // 3-Segment Sliding Switcher cuts vertical clutter dramatically
+                    val tabs = VaultSectionTab.entries
+                    AccessSegmentedControl(
+                        items = tabs.map { tab ->
+                            when (tab) {
+                                VaultSectionTab.WINDOWS -> if (state.schedules.isNotEmpty()) "Windows (${state.schedules.size})" else "Windows"
+                                VaultSectionTab.LOCK_IN -> if (state.strictPeriods.isNotEmpty()) "Lock-In (${state.strictPeriods.size})" else "Lock-In"
+                                VaultSectionTab.LEDGER -> "Ledger"
+                            }
+                        },
+                        selectedIndex = tabs.indexOf(activeTab).coerceAtLeast(0),
+                        onSelect = { idx -> activeTab = tabs[idx] },
+                        testTagForIndex = { idx -> "vault_tab_${tabs[idx].name.lowercase()}" }
+                    )
+                }
+            }
+
+            when (activeTab) {
+                VaultSectionTab.WINDOWS -> {
+                    // Compact Today's Allowance summary card
+                    item {
+                        BentoCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            showDotMatrix = state.todayBankedFromSchedulesMinutes > 0 && !canBankToday
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = "Schedule Strict Lock-In",
-                                    tint = colors.onMatteBlack,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "+ Lock-In",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.onMatteBlack
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Active Strict Lock-In Hero Card (if today falls inside a Strict Period)
-            if (state.isStrictDayToday) {
-                val activePeriod = state.activeStrictPeriodToday
-                val usedRatio = (state.todayRecord.strictDayUsedSeconds.toFloat() /
-                    AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS.toFloat()).coerceIn(0f, 1f)
-                item {
-                    BentoCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vault_active_strict_day_card"),
-                        showDotMatrix = true
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "STRICT LOCK-IN ACTIVE TODAY",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.terracotta
-                            )
-                            Text(
-                                text = "+20M PERMANENT",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.sage
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = activePeriod?.label ?: "Strict Lock-In Day",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = colors.espresso
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "15m shared unscheduled pool across all 7 distracting apps • Vault spending locked",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.taupe
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        LinearProgressIndicator(
-                            progress = { usedRatio },
-                            color = colors.terracotta,
-                            trackColor = colors.softSurface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "${formatSecondsShort(state.todayRecord.strictDayUsedSeconds)} used",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.taupe
-                            )
-                            Text(
-                                text = "${formatCountdownClock(state.strictDayRemainingSeconds.toLong())} left",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.terracotta
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Scheduled Strict Lock-In Days / Weeks / Months section
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "STRICT LOCK-IN CALENDAR",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                    Text(
-                        text = "${state.strictPeriods.size} SCHEDULED",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                }
-            }
-
-            if (state.strictPeriods.isEmpty()) {
-                item {
-                    BentoCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = "Strict Lock-In",
-                                tint = colors.terracotta,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = "No Strict Lock-In Days set",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.espresso
-                                )
-                                Text(
-                                    text = "Tap + Lock-In to block days, weeks, or months in Calendar — 15m/day shared limit, Vault locked, and +20m permanent Vault per day.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.taupe
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                items(state.strictPeriods, key = { it.id }) { period ->
-                    StrictPeriodCard(
-                        period = period,
-                        isActiveToday = state.activeStrictPeriodToday?.id == period.id,
-                        onOpenInCalendar = {
-                            CalendarScheduleBridge.openStrictPeriodInCalendarApp(
-                                context = context,
-                                calendarEventId = period.calendarEventId,
-                                label = period.label,
-                                startDateKey = period.startDateKey,
-                                endDateKey = period.endDateKey
-                            )
-                        },
-                        onDelete = { onDeleteStrictPeriod(period.id) }
-                    )
-                }
-            }
-
-            // Scheduled Scroll Windows Section Header
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "CALENDAR & VAULT WINDOWS",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                    Text(
-                        text = "${state.schedules.size} TOTAL",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                }
-            }
-
-            if (state.schedules.isEmpty()) {
-                item {
-                    BentoCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.LockClock,
-                                contentDescription = "No windows scheduled",
-                                tint = colors.taupe,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = "No scroll schedules yet",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.espresso
-                                )
-                                Text(
-                                    text = "Tap Use Vault to unlock banked minutes now, or + Routine for a recurring Calendar window.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.taupe
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                items(state.schedules, key = { it.id }) { sched ->
-                    CalendarScheduleCard(
-                        schedule = sched,
-                        isLiveNow = activeNow?.id == sched.id,
-                        isStrictDayToday = state.isStrictDayToday,
-                        nowClockMs = state.nowClockMs,
-                        onOpenInCalendar = {
-                            CalendarScheduleBridge.openEventInCalendarApp(
-                                context = context,
-                                calendarEventId = sched.calendarEventId,
-                                title = "Access Scroll • ${sched.targetName}",
-                                startEpochMs = sched.startEpochMs,
-                                durationMinutes = sched.durationMinutes,
-                                daysOfWeekMask = sched.daysOfWeekMask
-                            )
-                        },
-                        onStartNow = { onStartVaultWindowNow(sched.id) },
-                        onEndAndBank = { onEndWindowEarly(sched.id) },
-                        onDelete = { onDeleteSchedule(sched.id) }
-                    )
-                }
-            }
-
-            // Unified Schedule-Driven Daily Allowance Card (single source of truth — never double-counted)
-            item {
-                BentoCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    showDotMatrix = state.todayBankedFromSchedulesMinutes > 0 && !canBankToday
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Savings,
-                                    contentDescription = "Today's scheduled allowance",
-                                    tint = colors.terracotta,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (state.isStrictDayToday) {
-                                        "STRICT LOCK-IN ALLOWANCE"
-                                    } else {
-                                        "TODAY'S SCHEDULED ALLOWANCE"
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Savings,
+                                            contentDescription = "Today's scheduled allowance",
+                                            tint = colors.terracotta,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (state.isStrictDayToday) "STRICT POOL" else "TODAY'S ALLOWANCE",
+                                            style = AccessMonoStyles.TelemetrySmall,
+                                            color = colors.taupe
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = when {
+                                            state.isStrictDayToday -> "15m shared Strict Lock-In pool"
+                                            state.todayScheduledAllowanceMinutes > 0 ->
+                                                "${formatWindowDuration(state.todayScheduledAllowanceMinutes)} scheduled today"
+                                            else -> "No schedule today"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.espresso
+                                    )
+                                    Text(
+                                        text = when {
+                                            state.isStrictDayToday -> "Regular windows paused • +20m reward"
+                                            canBankToday -> "Settle now to bank +${pendingBankable}m (7d)"
+                                            state.todayBankedFromSchedulesMinutes > 0 ->
+                                                "+${state.todayBankedFromSchedulesMinutes}m unused banked today"
+                                            else -> "Unused scheduled time banks automatically"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.taupe,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                AccessSecondaryPillButton(
+                                    text = when {
+                                        state.isStrictDayToday -> "Strict"
+                                        canBankToday -> "+${pendingBankable}m"
+                                        state.todayBankedFromSchedulesMinutes > 0 -> "+${state.todayBankedFromSchedulesMinutes}m"
+                                        state.todayScheduledAllowanceMinutes > 0 -> "Auto"
+                                        else -> "0m"
                                     },
-                                    style = AccessMonoStyles.TelemetrySmall,
+                                    enabled = canBankToday,
+                                    containerColor = if (canBankToday) colors.terracotta else colors.softSurface,
+                                    contentColor = if (canBankToday) colors.onTerracotta else colors.taupe,
+                                    playHaptic = false,
+                                    onClick = onBankTodaysUnused,
+                                    testTag = "bank_today_button"
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.schedules.isEmpty()) {
+                        item {
+                            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LockClock,
+                                        contentDescription = "No windows scheduled",
+                                        tint = colors.taupe,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "No scroll schedules yet",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.espresso
+                                        )
+                                        Text(
+                                            text = "Tap Routine to add a Calendar window, or Use Vault to unlock saved minutes.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.taupe
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(state.schedules, key = { it.id }) { sched ->
+                            CalendarScheduleCard(
+                                schedule = sched,
+                                isLiveNow = activeNow?.id == sched.id,
+                                isStrictDayToday = state.isStrictDayToday,
+                                nowClockMs = state.nowClockMs,
+                                onOpenInCalendar = {
+                                    AccessHapticEngine.tapLight()
+                                    CalendarScheduleBridge.openEventInCalendarApp(
+                                        context = context,
+                                        calendarEventId = sched.calendarEventId,
+                                        title = "Access Scroll • ${sched.targetName}",
+                                        startEpochMs = sched.startEpochMs,
+                                        durationMinutes = sched.durationMinutes,
+                                        daysOfWeekMask = sched.daysOfWeekMask
+                                    )
+                                },
+                                onStartNow = { onStartVaultWindowNow(sched.id) },
+                                onEndAndBank = { onEndWindowEarly(sched.id) },
+                                onDelete = { onDeleteSchedule(sched.id) }
+                            )
+                        }
+                    }
+                }
+
+                VaultSectionTab.LOCK_IN -> {
+                    if (state.isStrictDayToday) {
+                        val activePeriod = state.activeStrictPeriodToday
+                        val usedRatio = (state.todayRecord.strictDayUsedSeconds.toFloat() /
+                            AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS.toFloat()).coerceIn(0f, 1f)
+                        item {
+                            BentoCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("vault_active_strict_day_card"),
+                                showDotMatrix = true
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "ACTIVE TODAY",
+                                        style = AccessMonoStyles.TelemetrySmall,
+                                        color = colors.terracotta
+                                    )
+                                    Text(
+                                        text = "+20M PERMANENT",
+                                        style = AccessMonoStyles.TelemetrySmall,
+                                        color = colors.sage
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = activePeriod?.label ?: "Strict Lock-In Day",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = colors.espresso
+                                )
+                                Text(
+                                    text = "${formatCountdownClock(state.strictDayRemainingSeconds.toLong())} left in 15m shared pool • Vault locked",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.taupe
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LinearProgressIndicator(
+                                    progress = { usedRatio },
+                                    color = colors.terracotta,
+                                    trackColor = colors.softSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.strictPeriods.isEmpty()) {
+                        item {
+                            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = "Strict Lock-In",
+                                            tint = colors.terracotta,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "No Lock-In Days scheduled",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = colors.espresso
+                                            )
+                                            Text(
+                                                text = "15m/day shared pool, Vault locked, +20m permanent reward per day.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.taupe
+                                            )
+                                        }
+                                    }
+                                    AccessSecondaryPillButton(
+                                        text = "Schedule Lock-In",
+                                        icon = Icons.Rounded.Lock,
+                                        active = true,
+                                        onClick = { showStrictSheet = true }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(state.strictPeriods, key = { it.id }) { period ->
+                            StrictPeriodCard(
+                                period = period,
+                                isActiveToday = state.activeStrictPeriodToday?.id == period.id,
+                                onOpenInCalendar = {
+                                    AccessHapticEngine.tapLight()
+                                    CalendarScheduleBridge.openStrictPeriodInCalendarApp(
+                                        context = context,
+                                        calendarEventId = period.calendarEventId,
+                                        label = period.label,
+                                        startDateKey = period.startDateKey,
+                                        endDateKey = period.endDateKey
+                                    )
+                                },
+                                onDelete = { onDeleteStrictPeriod(period.id) }
+                            )
+                        }
+                    }
+                }
+
+                VaultSectionTab.LEDGER -> {
+                    if (state.vaultEntries.isEmpty()) {
+                        item {
+                            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Your ledger is empty. Unused scheduled minutes bank here for 7 days, while rewards stay permanent.",
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = colors.taupe
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = when {
-                                    state.isStrictDayToday -> "15m shared Strict Lock-In pool"
-                                    state.todayScheduledAllowanceMinutes > 0 ->
-                                        "${formatWindowDuration(state.todayScheduledAllowanceMinutes)} scheduled today"
-                                    else -> "0m scheduled today"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.espresso
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = when {
-                                    state.isStrictDayToday ->
-                                        "Regular schedules paused • +20m permanent Vault reward"
-                                    canBankToday ->
-                                        "Settle active schedule now to bank +${pendingBankable}m (7d life)"
-                                    state.todayBankedFromSchedulesMinutes > 0 ->
-                                        "+${state.todayBankedFromSchedulesMinutes}m unused banked today (7d life)"
-                                    state.todayScheduledAllowanceMinutes > 0 ->
-                                        "Unused scheduled time auto-banks once when each window ends"
-                                    else ->
-                                        "Add a Calendar routine above to set today's daily allowance"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.taupe
-                            )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Surface(
-                            onClick = onBankTodaysUnused,
-                            enabled = canBankToday,
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (canBankToday) colors.terracotta else colors.softSurface,
-                            modifier = Modifier.testTag("bank_today_button")
-                        ) {
-                            Text(
-                                text = when {
-                                    state.isStrictDayToday -> "Strict"
-                                    canBankToday -> "Settle +${pendingBankable}m"
-                                    state.todayBankedFromSchedulesMinutes > 0 -> "+${state.todayBankedFromSchedulesMinutes}m"
-                                    state.todayScheduledAllowanceMinutes > 0 -> "Auto"
-                                    else -> "0m"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (canBankToday) colors.onTerracotta else colors.taupe,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                            )
+                    } else {
+                        items(state.vaultEntries.take(20), key = { it.id }) { entry ->
+                            VaultLedgerRow(entry = entry, timeFmt = timeFmt)
                         }
                     }
-                }
-            }
-
-            // Time Vault Ledger Section
-            item {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "VAULT LEDGER",
-                    style = AccessMonoStyles.TelemetrySmall,
-                    color = colors.taupe
-                )
-            }
-
-            if (state.vaultEntries.isEmpty()) {
-                item {
-                    BentoCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Your vault ledger is clear. Unused scheduled minutes bank here for 7 days (spent oldest-first), while rewards & Strict Day bonuses stay permanent.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.taupe
-                        )
-                    }
-                }
-            } else {
-                items(state.vaultEntries.take(14), key = { it.id }) { entry ->
-                    VaultLedgerRow(entry = entry, timeFmt = timeFmt)
                 }
             }
         }
@@ -789,7 +667,7 @@ private fun StrictPeriodCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -799,18 +677,18 @@ private fun StrictPeriodCard(
                     Text(
                         text = period.label,
                         style = MaterialTheme.typography.titleMedium,
-                        color = colors.espresso
+                        color = colors.espresso,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (isActiveToday) colors.terracotta else colors.softSurface
-                            )
+                            .background(if (isActiveToday) colors.terracotta else colors.softSurface)
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text(
-                            text = if (isActiveToday) "ACTIVE TODAY" else "${days}D • +${rewardMins}M",
+                            text = if (isActiveToday) "ACTIVE" else "${days}D • +${rewardMins}M",
                             style = AccessMonoStyles.TelemetrySmall,
                             color = if (isActiveToday) colors.onTerracotta else colors.terracotta
                         )
@@ -819,9 +697,9 @@ private fun StrictPeriodCard(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (period.startDateKey == period.endDateKey) {
-                        "${formatShortDateKey(period.startDateKey)} • 15m/day shared • +${rewardMins}m Vault"
+                        "${formatShortDateKey(period.startDateKey)} • +${rewardMins}m Vault"
                     } else {
-                        "${formatShortDateKey(period.startDateKey)} – ${formatShortDateKey(period.endDateKey)} • +${rewardMins}m Vault"
+                        "${formatShortDateKey(period.startDateKey)} – ${formatShortDateKey(period.endDateKey)}"
                     },
                     style = AccessMonoStyles.TelemetrySmall,
                     color = colors.taupe
@@ -831,44 +709,28 @@ private fun StrictPeriodCard(
             IconButton(
                 onClick = onDelete,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .testTag("delete_strict_period_${period.id}")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = "Remove Strict Lock-In period",
                     tint = colors.stone,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Surface(
+        AccessSecondaryPillButton(
+            text = if (period.calendarEventId > 0L) "View in Calendar" else "Add to Calendar",
+            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+            containerColor = colors.softSurface,
+            contentColor = colors.espresso,
             onClick = onOpenInCalendar,
-            shape = RoundedCornerShape(999.dp),
-            color = colors.softSurface,
-            modifier = Modifier.testTag("open_strict_calendar_${period.id}")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                    contentDescription = "Open Strict Lock-In in Calendar",
-                    tint = colors.espresso,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = if (period.calendarEventId > 0L) "View in Calendar" else "Add to Calendar",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.espresso
-                )
-            }
-        }
+            testTag = "open_strict_calendar_${period.id}"
+        )
     }
 }
 
@@ -927,8 +789,8 @@ private fun CalendarScheduleCard(
     val upcomingBadgeText = if (isUpcomingOneTime) {
         val minsUntil = ((schedule.startEpochMs - nowClockMs + 59_999L) / 60_000L).coerceAtLeast(1L)
         when {
-            minsUntil < 60L -> "STARTS IN ${minsUntil}M"
-            minsUntil < 24L * 60L -> "STARTS IN ${minsUntil / 60L}H"
+            minsUntil < 60L -> "IN ${minsUntil}M"
+            minsUntil < 24L * 60L -> "IN ${minsUntil / 60L}H"
             else -> "TOMORROW"
         }
     } else {
@@ -950,7 +812,7 @@ private fun CalendarScheduleCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -960,7 +822,9 @@ private fun CalendarScheduleCard(
                     Text(
                         text = schedule.targetName,
                         style = MaterialTheme.typography.titleMedium,
-                        color = colors.espresso
+                        color = colors.espresso,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Box(
                         modifier = Modifier
@@ -978,7 +842,7 @@ private fun CalendarScheduleCard(
                             text = when {
                                 isLiveNow && !isRecurring -> "OPEN • ${formatCountdownClock(liveRemainingSec)}"
                                 isLiveNow -> "OPEN NOW"
-                                isStrictDayToday -> "PAUSED (STRICT)"
+                                isStrictDayToday -> "STRICT PAUSE"
                                 upcomingBadgeText != null -> upcomingBadgeText
                                 isVault -> "VAULT"
                                 else -> daysLabel
@@ -994,7 +858,7 @@ private fun CalendarScheduleCard(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "$startStr – $endStr • ${formatWindowDuration(schedule.durationMinutes)}${if (isLiveNow && isRecurring) " • $daysLabel" else ""}",
+                    text = "$startStr – $endStr • ${formatWindowDuration(schedule.durationMinutes)}",
                     style = AccessMonoStyles.TelemetrySmall,
                     color = colors.taupe
                 )
@@ -1003,19 +867,19 @@ private fun CalendarScheduleCard(
             IconButton(
                 onClick = onDelete,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .testTag("delete_schedule_${schedule.id}")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = if (isVault && !isSettledToday) "Cancel and refund Vault minutes" else "Delete schedule",
                     tint = colors.stone,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         LinearProgressIndicator(
             progress = { progress },
@@ -1026,20 +890,22 @@ private fun CalendarScheduleCard(
                 .height(6.dp)
                 .clip(RoundedCornerShape(999.dp))
         )
+
         Spacer(modifier = Modifier.height(6.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${formatSecondsShort(effectiveUsedSec)} Reels/Shorts used",
+                text = "${formatSecondsShort(effectiveUsedSec)} used",
                 style = AccessMonoStyles.TelemetrySmall,
                 color = colors.taupe
             )
             Text(
                 text = when {
-                    isStrictDayToday -> "PAUSED (STRICT)"
+                    isStrictDayToday -> "PAUSED"
                     !appliesToday && isRecurring -> "OFF TODAY"
                     isSettledToday && schedule.bankedMinutes > 0 -> "+${schedule.bankedMinutes}m BANKED"
                     isSettledToday -> "SETTLED"
@@ -1062,83 +928,35 @@ private fun CalendarScheduleCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isVault && isUpcomingOneTime && !isStrictDayToday) {
-                Surface(
+                AccessSecondaryPillButton(
+                    text = "Start Now",
+                    icon = Icons.Rounded.PlayArrow,
+                    active = true,
+                    playHaptic = false,
                     onClick = onStartNow,
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.matteBlack,
-                    modifier = Modifier.testTag("start_vault_now_${schedule.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Start Vault window now",
-                            tint = colors.onMatteBlack,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Start Now",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.onMatteBlack
-                        )
-                    }
-                }
+                    testTag = "start_vault_now_${schedule.id}"
+                )
             }
 
             if (canEndAndBankNow) {
-                Surface(
+                AccessSecondaryPillButton(
+                    text = "End +${bankableMins}m",
+                    icon = Icons.Rounded.Stop,
+                    active = true,
+                    playHaptic = false,
                     onClick = onEndAndBank,
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.matteBlack,
-                    modifier = Modifier.testTag("end_early_button_${schedule.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = "End early and bank unused minutes",
-                            tint = colors.onMatteBlack,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "End & Bank +${bankableMins}m",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.onMatteBlack
-                        )
-                    }
-                }
+                    testTag = "end_early_button_${schedule.id}"
+                )
             }
 
-            Surface(
+            AccessSecondaryPillButton(
+                text = if (schedule.calendarEventId > 0L) "Calendar" else "Add to Cal",
+                icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                containerColor = colors.softSurface,
+                contentColor = colors.espresso,
                 onClick = onOpenInCalendar,
-                shape = RoundedCornerShape(999.dp),
-                color = colors.softSurface,
-                modifier = Modifier.testTag("open_calendar_event_${schedule.id}")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = "Open in Calendar app",
-                        tint = colors.espresso,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (schedule.calendarEventId > 0L) "View in Calendar" else "Calendar",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.espresso
-                    )
-                }
-            }
+                testTag = "open_calendar_event_${schedule.id}"
+            )
         }
     }
 }
@@ -1156,7 +974,7 @@ private fun VaultLedgerRow(
         VaultEntryType.DEPOSIT_REWARD.name -> "PERMANENT"
         VaultEntryType.DEPOSIT_STRICT_DAY.name -> "STRICT +20M"
         VaultEntryType.WITHDRAW_IMPULSE_2X.name -> "2× INTEREST"
-        VaultEntryType.EXPIRED_SAVINGS.name -> "EXPIRED (7D)"
+        VaultEntryType.EXPIRED_SAVINGS.name -> "EXPIRED"
         VaultEntryType.DEPOSIT_DAILY_SAVINGS.name,
         VaultEntryType.DEPOSIT_EARLY_END.name -> "7D SAVED"
         else -> null
@@ -1181,7 +999,7 @@ private fun VaultLedgerRow(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(
                             when {
@@ -1203,33 +1021,28 @@ private fun VaultLedgerRow(
                     Text(
                         text = entry.note,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = colors.espresso
+                        color = colors.espresso,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = timeFmt.format(Date(entry.eventEpochMs)),
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = colors.taupe
-                        )
-                        if (tagText != null) {
-                            Text(
-                                text = "• $tagText",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = when (entry.entryType) {
-                                    VaultEntryType.DEPOSIT_REWARD.name,
-                                    VaultEntryType.DEPOSIT_STRICT_DAY.name -> colors.sage
-                                    VaultEntryType.WITHDRAW_IMPULSE_2X.name,
-                                    VaultEntryType.EXPIRED_SAVINGS.name -> colors.terracotta
-                                    else -> colors.taupe
-                                }
-                            )
+                    Text(
+                        text = buildString {
+                            append(timeFmt.format(Date(entry.eventEpochMs)))
+                            if (tagText != null) append(" • $tagText")
+                        },
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = when (entry.entryType) {
+                            VaultEntryType.DEPOSIT_REWARD.name,
+                            VaultEntryType.DEPOSIT_STRICT_DAY.name -> colors.sage
+                            VaultEntryType.WITHDRAW_IMPULSE_2X.name,
+                            VaultEntryType.EXPIRED_SAVINGS.name -> colors.terracotta
+                            else -> colors.taupe
                         }
-                    }
+                    )
                 }
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             val deltaText = when {
                 entry.deltaMinutes > 0 -> "+${entry.deltaMinutes}m"

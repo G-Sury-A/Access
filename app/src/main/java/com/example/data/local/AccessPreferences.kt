@@ -16,6 +16,7 @@ private val Context.accessDataStore by preferencesDataStore(name = "access_prefe
 data class AccessPrefsSnapshot(
     val autoFreezeEnabled: Boolean = true,
     val soundEffectsEnabled: Boolean = true,
+    val hapticsEnabled: Boolean = true,
     val lastCloudSyncMs: Long = 0L,
     val setupBannerDismissed: Boolean = false,
     val themeMode: AccessThemeMode = AccessThemeMode.SYSTEM
@@ -26,6 +27,7 @@ class AccessPreferences(private val context: Context) {
     private object Keys {
         val AUTO_FREEZE = booleanPreferencesKey("auto_freeze_enabled")
         val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val LAST_CLOUD_SYNC = longPreferencesKey("last_cloud_sync_ms")
         val SETUP_DISMISSED = booleanPreferencesKey("setup_banner_dismissed")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -38,6 +40,7 @@ class AccessPreferences(private val context: Context) {
         AccessPrefsSnapshot(
             autoFreezeEnabled = prefs[Keys.AUTO_FREEZE] ?: true,
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             lastCloudSyncMs = prefs[Keys.LAST_CLOUD_SYNC] ?: 0L,
             setupBannerDismissed = prefs[Keys.SETUP_DISMISSED] ?: false,
             themeMode = parsedTheme
@@ -54,6 +57,10 @@ class AccessPreferences(private val context: Context) {
 
     suspend fun setSoundEffectsEnabled(enabled: Boolean) {
         context.accessDataStore.edit { it[Keys.SOUND_EFFECTS] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.accessDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
     }
 
     suspend fun setLastCloudSyncMs(epochMs: Long) {

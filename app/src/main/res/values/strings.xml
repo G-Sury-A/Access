@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">Access</string>
     <string name="accessibility_service_label">Access Scroll Shield</string>
+    <string name="quick_tile_shield_label">Access Shield</string>
     <string name="accessibility_service_description">Detects short-form video feeds (Reels, Shorts, TikTok, Spotlight) and infinite feeds outside your scheduled scroll windows so Access can gently step you back.</string>
     <string name="nav_today">Today</string>
     <string name="nav_shield">Shield</string>
@@ -16,4 +17,13 @@
     <string name="sign_in_google">Sign in with Google</string>
     <string name="sync_now">Sync Now</string>
     <string name="sign_out">Sign Out</string>
+    <string name="widget_master_label">Access Master Hub</string>
+    <string name="widget_master_description">All-in-one sculptural bento hub with daily Focus Ring, Neural Urge Pulse, Time Vault, Streak, and 1-tap Strict, Focus &amp; Pay Pause controls.</string>
+    <string name="widget_focus_label">Access Focus Ring</string>
+    <string name="widget_focus_description">Resizable daily scroll allowance gauge with active lockdown countdown and 1-tap 25m Quick Focus control.</string>
+    <string name="widget_neural_label">Access Neural Pulse</string>
+    <string name="widget_neural_description">Live on-device Neural Engine urge risk, 24-hour behavioral curve, Shield posture, and 1-tap Pause for Pay.</string>
+    <string name="widget_vault_label">Access Time Vault</string>
+    <string name="widget_vault_description">Compact-to-wide Time Vault savings, permanent rewards, streak count, and today\'s blocked urges.</string>
+    <string name="widget_config_title">Customize Widget</string>
 </resources>

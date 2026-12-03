@@ -24,6 +24,7 @@ import com.example.service.CalendarScheduleBridge
 import com.example.service.UsageStatsTracker
 import com.example.ui.theme.AccessThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -31,6 +32,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import kotlin.math.ceil
 
@@ -396,11 +398,13 @@ class AccessRepository(
         var nextFreezes = state.streakFreezes
         var nextPoints = state.focusPoints
 
+        val autoFreezeEnabled = preferences.prefsFlow.first().autoFreezeEnabled
+
         if (yesterday != null && !yesterday.settled) {
             val effectiveLimit = if (yesterdayScheduled > 0) yesterdayScheduled else yesterday.dailyLimitMinutes
             val exceeded = effectiveLimit > 0 && yesterday.scrolledMinutes > effectiveLimit
             if (exceeded) {
-                if (nextFreezes > 0) {
+                if (autoFreezeEnabled && nextFreezes > 0) {
                     nextFreezes -= 1
                     dao.upsertVaultEntry(
                         TimeVaultEntryEntity(
@@ -929,11 +933,12 @@ class AccessRepository(
         dao.upsertAppRules(rules)
     }
 
-    suspend fun checkAndCompleteExpiredFocusLockdown(): FocusLockdownCompletion {
-        val state = dao.getUserStateSnapshot() ?: return FocusLockdownCompletion(false)
+    suspend fun checkAndCompleteExpiredFocusLockdown(): FocusLockdownCompletion = settlementMutex.withLock {
+        val state = dao.getUserStateSnapshot() ?: return@withLock FocusLockdownCompletion(false)
         val now = System.currentTimeMillis()
-        if (state.focusLockdownUntilMs <= 0L || now < state.focusLockdownUntilMs) {
-            return FocusLockdownCompletion(false)
+        val lockdownUntil = state.focusLockdownUntilMs
+        if (lockdownUntil <= 0L || now < lockdownUntil) {
+            return@withLock FocusLockdownCompletion(false)
         }
         val dur = state.focusLockdownDurationMins.coerceAtLeast(15)
         val pointsEarned = dur * 3
@@ -957,7 +962,7 @@ class AccessRepository(
             depositVaultLot(
                 minutes = vaultBonus,
                 isReward = true,
-                entryId = "focus_${UUID.randomUUID().toString().take(8)}",
+                entryId = "focus_$lockdownUntil",
                 entryType = VaultEntryType.DEPOSIT_REWARD,
                 note = "Focus Lockdown (${dur}m) complete: +${vaultBonus}m permanent reward",
                 nowMs = now
@@ -971,7 +976,7 @@ class AccessRepository(
             )
         }
 
-        return FocusLockdownCompletion(
+        return@withLock FocusLockdownCompletion(
             completed = true,
             durationMinutes = dur,
             vaultBonusMinutes = vaultBonus,
@@ -1479,6 +1484,10 @@ class AccessRepository(
         preferences.setSoundEffectsEnabled(enabled)
     }
 
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        preferences.setHapticsEnabled(enabled)
+    }
+
     suspend fun setThemeMode(mode: AccessThemeMode) {
         preferences.setThemeMode(mode)
     }
@@ -1542,6 +1551,63 @@ class AccessRepository(
     }
 
     private suspend fun mergeCloudIntoLocal(bundle: com.example.data.cloud.CloudPullBundle) {
+        val now = System.currentTimeMillis()
+
+        // 1. Restore missing Vault Ledger entries idempotently first so reward split can be inferred accurately
+        for (remoteEntry in bundle.vaultEntries) {
+            val id = remoteEntry.id.ifBlank { continue }
+            if (dao.getVaultEntryById(id) == null) {
+                dao.upsertVaultEntry(
+                    TimeVaultEntryEntity(
+                        id = id,
+                        entryType = remoteEntry.entryType,
+                        deltaMinutes = remoteEntry.deltaMinutes.toInt(),
+                        note = remoteEntry.note,
+                        eventEpochMs = remoteEntry.eventEpochMs
+                    )
+                )
+            }
+        }
+
+        // 2. Restore missing Scroll Schedules
+        for (remoteSched in bundle.schedules) {
+            val id = remoteSched.id.ifBlank { continue }
+            if (dao.getScheduleById(id) == null) {
+                val cal = Calendar.getInstance().apply { timeInMillis = remoteSched.startEpochMs }
+                val startMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                val dur = remoteSched.durationMinutes.toInt().coerceIn(1, 480)
+                val endMin = (startMin + dur).coerceAtMost(1440)
+                dao.upsertSchedule(
+                    ScrollScheduleEntity(
+                        id = id,
+                        targetPackage = remoteSched.targetPackage,
+                        targetName = remoteSched.targetName,
+                        category = remoteSched.category,
+                        startEpochMs = remoteSched.startEpochMs,
+                        durationMinutes = dur,
+                        source = remoteSched.source,
+                        status = remoteSched.status,
+                        bankedMinutes = remoteSched.bankedMinutes.toInt().coerceAtLeast(0),
+                        createdAtMs = remoteSched.createdAt?.toDate()?.time ?: now,
+                        startMinuteOfDay = startMin,
+                        endMinuteOfDay = endMin,
+                        daysOfWeekMask = 0,
+                        usedShortFormSeconds = 0,
+                        calendarEventId = -1L,
+                        lastActiveDateKey = "",
+                        lastSettledDateKey = if (
+                            remoteSched.status == ScheduleStatus.COMPLETED.name ||
+                            remoteSched.status == ScheduleStatus.ENDED_EARLY.name
+                        ) {
+                            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(remoteSched.startEpochMs))
+                        } else {
+                            ""
+                        }
+                    )
+                )
+            }
+        }
+
         val localState = dao.getUserStateSnapshot() ?: UserWellbeingStateEntity()
         bundle.profile?.let { remote ->
             val mergedBadges = (localState.unlockedBadgesCsv.split(",") + remote.unlockedBadges)
@@ -1549,17 +1615,39 @@ class AccessRepository(
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .joinToString(",")
-            val remoteVault = remote.vaultBalanceMinutes.toInt()
+            val remoteVault = remote.vaultBalanceMinutes.toInt().coerceAtLeast(0)
             if (remoteVault > localState.vaultBalanceMinutes) {
                 val delta = remoteVault - localState.vaultBalanceMinutes
-                depositVaultLot(
-                    minutes = delta,
-                    isReward = false,
-                    entryId = "cloud_sync_${System.currentTimeMillis()}",
-                    entryType = VaultEntryType.DEPOSIT_DAILY_SAVINGS,
-                    note = "Synced +${delta}m from Cloud Backup",
-                    nowMs = System.currentTimeMillis()
-                )
+                val remoteRewardPool = bundle.vaultEntries
+                    .filter {
+                        it.entryType == VaultEntryType.DEPOSIT_REWARD.name ||
+                            it.entryType == VaultEntryType.DEPOSIT_STRICT_DAY.name
+                    }
+                    .sumOf { it.deltaMinutes.toInt().coerceAtLeast(0) }
+                val permanentPortion = minOf(delta, remoteRewardPool)
+                val savingsPortion = (delta - permanentPortion).coerceAtLeast(0)
+                val syncTag = remote.updatedAt?.seconds ?: (now / 60_000L)
+
+                if (permanentPortion > 0) {
+                    depositVaultLot(
+                        minutes = permanentPortion,
+                        isReward = true,
+                        entryId = "cloud_sync_perm_${syncTag}_$permanentPortion",
+                        entryType = VaultEntryType.DEPOSIT_REWARD,
+                        note = "Restored +${permanentPortion}m permanent reward from Cloud Backup",
+                        nowMs = now
+                    )
+                }
+                if (savingsPortion > 0) {
+                    depositVaultLot(
+                        minutes = savingsPortion,
+                        isReward = false,
+                        entryId = "cloud_sync_sav_${syncTag}_$savingsPortion",
+                        entryType = VaultEntryType.DEPOSIT_DAILY_SAVINGS,
+                        note = "Restored +${savingsPortion}m saved time from Cloud Backup (7d)",
+                        nowMs = now
+                    )
+                }
             }
             val latest = dao.getUserStateSnapshot() ?: localState
             dao.upsertUserState(
@@ -1793,7 +1881,9 @@ class AccessRepository(
 
         fun daysBetweenInclusive(startDateKey: String, endDateKey: String): Int {
             return try {
-                val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
                 val s = fmt.parse(startDateKey)?.time ?: return 1
                 val e = fmt.parse(endDateKey)?.time ?: return 1
                 (((e - s) / 86_400_000L).toInt() + 1).coerceAtLeast(1)

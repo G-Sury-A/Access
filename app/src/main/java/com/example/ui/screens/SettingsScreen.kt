@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -41,12 +41,12 @@ import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,12 +60,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.service.AccessHapticEngine
 import com.example.service.UsageStatsTracker
+import com.example.ui.components.AccessIconCircleButton
+import com.example.ui.components.AccessSegmentedControl
+import com.example.ui.components.AccessSwitch
+import com.example.ui.components.AccessTopBar
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessThemeMode
 import com.example.ui.theme.AccessTokens
 import com.example.viewmodel.AccessUiState
+import com.example.widget.AccessWidgetKind
 
 @Composable
 fun SettingsScreen(
@@ -75,8 +82,11 @@ fun SettingsScreen(
     onOpenVault: () -> Unit,
     onToggleAutoFreeze: (Boolean) -> Unit,
     onToggleSoundEffects: (Boolean) -> Unit,
+    onToggleHaptics: (Boolean) -> Unit,
     onSetNeuralAutoGuardPaused: (Boolean) -> Unit,
     onResetNeuralModel: () -> Unit,
+    onPauseShieldForPayment: () -> Unit,
+    onPinWidget: (AccessWidgetKind) -> Unit,
     onCalendarPermissionResult: (Boolean) -> Unit,
     onSyncCalendar: () -> Unit,
     onOpenSyncSheet: () -> Unit,
@@ -87,6 +97,7 @@ fun SettingsScreen(
     val colors = AccessTokens.colors
     val context = LocalContext.current
     var showResetNeuralDialog by remember { mutableStateOf(false) }
+    var showAccessibilityDisclosureDialog by remember { mutableStateOf(false) }
 
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -120,47 +131,25 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Top bar with Back button
+            // Unified Top Bar with Back Circle
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        onClick = onBack,
-                        shape = CircleShape,
-                        color = colors.card,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("settings_back_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = colors.espresso,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = "Settings",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.espresso
-                        )
-                        Text(
-                            text = "APPEARANCE • PERMISSIONS • GUARDRAILS",
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = colors.taupe
+                AccessTopBar(
+                    title = "Settings",
+                    subtitle = "APPEARANCE • TACTILE • GUARDRAILS",
+                    leading = {
+                        AccessIconCircleButton(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            onClick = onBack,
+                            testTag = "settings_back_button"
                         )
                     }
-                }
+                )
             }
 
-            // Appearance (Light / Nocturnal Dark / System)
+            // Appearance (System / Light / Dark)
             item {
+                val modes = AccessThemeMode.entries
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "APPEARANCE",
@@ -175,210 +164,93 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.softSurface)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        AccessThemeMode.entries.forEach { mode ->
-                            val active = state.prefs.themeMode == mode
-                            val icon = when (mode) {
+                    AccessSegmentedControl(
+                        items = modes.map { it.label },
+                        selectedIndex = modes.indexOf(state.prefs.themeMode).coerceAtLeast(0),
+                        onSelect = { idx -> onSelectThemeMode(modes[idx]) },
+                        containerColor = colors.softSurface,
+                        inactiveContentColor = colors.espresso,
+                        icons = modes.map { mode ->
+                            when (mode) {
                                 AccessThemeMode.SYSTEM -> Icons.Rounded.SettingsBrightness
                                 AccessThemeMode.LIGHT -> Icons.Rounded.LightMode
                                 AccessThemeMode.DARK -> Icons.Rounded.DarkMode
                             }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (active) colors.matteBlack else colors.softSurface)
-                                    .clickable { onSelectThemeMode(mode) }
-                                    .padding(vertical = 11.dp)
-                                    .testTag("theme_mode_${mode.name.lowercase()}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = mode.label,
-                                        tint = if (active) colors.onMatteBlack else colors.taupe,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = mode.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (active) colors.onMatteBlack else colors.espresso
-                                    )
-                                }
-                            }
-                        }
-                    }
+                        },
+                        testTagForIndex = { idx -> "theme_mode_${modes[idx].name.lowercase()}" }
+                    )
                 }
             }
 
-            // One-Time System Setup & Permissions (moved out of Shield & Vault!)
+            // Tactile & Focus Preferences
             item {
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "SYSTEM INTERCEPTION & CALENDAR",
+                        text = "TACTILE & GUARDRAILS",
                         style = AccessMonoStyles.TelemetrySmall,
                         color = colors.taupe
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    SettingsPermissionRow(
-                        icon = Icons.Rounded.AccessibilityNew,
-                        title = "Scroll Shield Service",
-                        subtitle = if (state.accessibilityEnabled) {
-                            "Active • Shows 2× pop-up on Reels/Shorts & enforces Strict Days"
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Vibration,
+                        title = "Watch-Like Haptics",
+                        subtitle = "Mechanical detents on dials, toggles, tabs & locks",
+                        checked = state.prefs.hapticsEnabled,
+                        testTag = "settings_haptics_switch",
+                        onCheckedChange = onToggleHaptics
+                    )
+
+                    SettingsRowDivider()
+
+                    SettingsToggleRow(
+                        icon = if (state.prefs.soundEffectsEnabled) {
+                            Icons.AutoMirrored.Rounded.VolumeUp
                         } else {
-                            "Enable Accessibility to intercept Reels, Shorts & Strict Days"
+                            Icons.AutoMirrored.Rounded.VolumeOff
                         },
-                        granted = state.accessibilityEnabled,
-                        actionLabel = "Enable",
-                        testTag = "settings_accessibility_row",
-                        onClick = { UsageStatsTracker.openAccessibilitySettings(context) }
+                        title = "Tactile Sound Effects",
+                        subtitle = "Watch clicks, chimes & lock snaps",
+                        checked = state.prefs.soundEffectsEnabled,
+                        testTag = "settings_sound_effects_switch",
+                        onCheckedChange = onToggleSoundEffects
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingsRowDivider()
 
-                    SettingsPermissionRow(
-                        icon = Icons.Rounded.QueryStats,
-                        title = "Usage Access Telemetry",
-                        subtitle = if (state.usageAccessEnabled) {
-                            "Active • Tracking daily social app scroll time"
-                        } else {
-                            "Grant Usage Access for accurate Today Scroll Meter"
-                        },
-                        granted = state.usageAccessEnabled,
-                        actionLabel = "Enable",
-                        testTag = "settings_usage_access_row",
-                        onClick = { UsageStatsTracker.openUsageAccessSettings(context) }
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.AcUnit,
+                        title = "Auto-apply Streak Freeze",
+                        subtitle = "Protects your streak if a busy day slips",
+                        checked = state.prefs.autoFreezeEnabled,
+                        testTag = "settings_auto_freeze_switch",
+                        onCheckedChange = onToggleAutoFreeze
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    SettingsPermissionRow(
-                        icon = Icons.Rounded.CalendarMonth,
-                        title = "Android Calendar Sync",
-                        subtitle = if (state.calendarPermissionGranted) {
-                            "Connected • Syncing #AccessScroll & #AccessStrict events"
-                        } else {
-                            "Connect to sync schedules & Lock-In Days two-way"
-                        },
-                        granted = state.calendarPermissionGranted,
-                        actionLabel = if (state.calendarPermissionGranted) "Sync Now" else "Connect",
-                        alwaysClickable = true,
-                        testTag = "settings_calendar_row",
-                        onClick = {
-                            if (state.calendarPermissionGranted) {
-                                onSyncCalendar()
-                            } else {
-                                requestCalendarPerms()
-                            }
-                        }
-                    )
-                }
-            }
-
-            // Cloud Backup & Google Sync (moved out of Today top bar!)
-            item {
-                BentoCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "STORAGE & CLOUD SYNC",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingsRowDivider()
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.softSurface)
-                            .clickable(onClick = onOpenSyncSheet)
-                            .padding(horizontal = 14.dp, vertical = 14.dp)
-                            .testTag("settings_cloud_sync_row"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (state.cloudUid != null) Icons.Rounded.CloudDone else Icons.Outlined.Cloud,
-                                contentDescription = "Cloud backup",
-                                tint = if (state.cloudUid != null) colors.terracotta else colors.espresso,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = if (state.cloudUid != null) "Google Cloud Connected" else "Local Room Primary",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.espresso
-                                )
-                                Text(
-                                    text = state.cloudUserEmail ?: "Sign in with Google for optional cloud backup",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.taupe
-                                )
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                AccessHapticEngine.tapLight()
+                                onOpenVault()
                             }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(colors.matteBlack)
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = if (state.cloudUid != null) "Manage" else "Connect",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.onMatteBlack
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Focus & Guardrail Preferences (Daily Limit, Auto-Freeze, Sound Effects)
-            item {
-                BentoCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "FOCUS & GUARDRAILS",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Schedule-Driven Daily Allowance (Single Source of Truth)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.softSurface)
-                            .clickable(onClick = onOpenVault)
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(vertical = 8.dp)
                             .testTag("settings_schedule_allowance_row"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Daily Allowance (Schedule-Driven)",
+                                text = "Daily Allowance",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.espresso
                             )
                             Text(
-                                text = "Automatically equals today's Calendar scroll schedules. Tap to edit schedules.",
+                                text = "Follows today's Calendar scroll schedules",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.taupe
                             )
@@ -387,7 +259,7 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(colors.card)
+                                .background(colors.softSurface)
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
@@ -402,74 +274,139 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+            // System Setup & Calendar
+            item {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "SYSTEM PERMISSIONS",
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.taupe
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Auto-apply Streak Freeze toggle (moved from Insights)
-                    SettingsToggleRow(
-                        icon = Icons.Rounded.AcUnit,
-                        title = "Auto-apply Streak Freeze",
-                        subtitle = "Automatically protect your streak if a busy day slips",
-                        checked = state.prefs.autoFreezeEnabled,
-                        testTag = "settings_auto_freeze_switch",
-                        onCheckedChange = onToggleAutoFreeze
+                    SettingsPermissionRow(
+                        icon = Icons.Rounded.AccessibilityNew,
+                        title = "Scroll Shield Service",
+                        subtitle = if (state.accessibilityEnabled) {
+                            "Active • Pause in 1 tap before payment apps"
+                        } else {
+                            "Required to pause Reels, Shorts & Strict Days"
+                        },
+                        granted = state.accessibilityEnabled,
+                        actionLabel = if (state.accessibilityEnabled) "Pause" else "Enable",
+                        alwaysClickable = true,
+                        testTag = "settings_accessibility_row",
+                        onClick = {
+                            if (state.accessibilityEnabled) {
+                                onPauseShieldForPayment()
+                            } else {
+                                AccessHapticEngine.tapLight()
+                                showAccessibilityDisclosureDialog = true
+                            }
+                        }
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                    // Sound Effects toggle (moved from Insights)
-                    SettingsToggleRow(
-                        icon = if (state.prefs.soundEffectsEnabled) {
-                            Icons.AutoMirrored.Rounded.VolumeUp
+                    SettingsPermissionRow(
+                        icon = Icons.Rounded.QueryStats,
+                        title = "Usage Access",
+                        subtitle = if (state.usageAccessEnabled) {
+                            "Active • Tracking daily scroll telemetry"
                         } else {
-                            Icons.AutoMirrored.Rounded.VolumeOff
+                            "Enable for accurate Today Scroll Meter"
                         },
-                        title = "Tactile Sound Effects",
-                        subtitle = "Mechanical watch detents, chimes & lock snaps",
-                        checked = state.prefs.soundEffectsEnabled,
-                        testTag = "settings_sound_effects_switch",
-                        onCheckedChange = onToggleSoundEffects
+                        granted = state.usageAccessEnabled,
+                        actionLabel = "Enable",
+                        testTag = "settings_usage_access_row",
+                        onClick = {
+                            AccessHapticEngine.tapLight()
+                            UsageStatsTracker.openUsageAccessSettings(context)
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    SettingsPermissionRow(
+                        icon = Icons.Rounded.CalendarMonth,
+                        title = "Calendar Sync",
+                        subtitle = if (state.calendarPermissionGranted) {
+                            "Connected • Syncing #AccessScroll & #AccessStrict"
+                        } else {
+                            "Two-way sync for schedules & Lock-In Days"
+                        },
+                        granted = state.calendarPermissionGranted,
+                        actionLabel = if (state.calendarPermissionGranted) "Sync" else "Connect",
+                        alwaysClickable = true,
+                        testTag = "settings_calendar_row",
+                        onClick = {
+                            AccessHapticEngine.tapLight()
+                            if (state.calendarPermissionGranted) {
+                                onSyncCalendar()
+                            } else {
+                                requestCalendarPerms()
+                            }
+                        }
                     )
                 }
             }
 
-            // Autonomous Neural Engine Master Control
+            // Storage & Cloud Backup + Neural Controls
             item {
                 val neural = state.neuralState
                 val thresholdPct = (neural.sensitivityThreshold * 100f).toInt()
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "AUTONOMOUS NEURAL ENGINE",
+                        text = "CLOUD & NEURAL ENGINE",
                         style = AccessMonoStyles.TelemetrySmall,
                         color = colors.taupe
                     )
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    SettingsPermissionRow(
+                        icon = if (state.cloudUid != null) Icons.Rounded.CloudDone else Icons.Outlined.Cloud,
+                        title = if (state.cloudUid != null) "Google Cloud Sync" else "Local Room Storage",
+                        subtitle = state.cloudUserEmail ?: "Optional Google sign-in for cloud backup",
+                        granted = state.cloudUid != null,
+                        actionLabel = if (state.cloudUid != null) "Manage" else "Connect",
+                        alwaysClickable = true,
+                        testTag = "settings_cloud_sync_row",
+                        onClick = {
+                            AccessHapticEngine.tapLight()
+                            onOpenSyncSheet()
+                        }
+                    )
+
+                    SettingsRowDivider()
 
                     SettingsToggleRow(
                         icon = Icons.Rounded.Psychology,
                         title = "Neural Auto-Guard",
                         subtitle = when {
-                            neural.autoGuardPausedByUser ->
-                                "Paused • Passive self-learning still runs quietly in the background"
-                            neural.isReady ->
-                                "Auto-armed • Calibrated at ${thresholdPct}% urge threshold"
-                            else ->
-                                "Auto-arms automatically once calibrated (${neural.eventCount}/12 signals)"
+                            neural.autoGuardPausedByUser -> "Paused • Passive learning continues"
+                            neural.isReady -> "Armed at ${thresholdPct}% urge threshold"
+                            else -> "Calibrating (${neural.eventCount}/12 signals)"
                         },
                         checked = !neural.autoGuardPausedByUser,
                         testTag = "settings_neural_autoguard_switch",
                         onCheckedChange = { enabled -> onSetNeuralAutoGuardPaused(!enabled) }
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    SettingsRowDivider()
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.softSurface)
-                            .clickable { showResetNeuralDialog = true }
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                AccessHapticEngine.tapLight()
+                                showResetNeuralDialog = true
+                            }
+                            .padding(vertical = 8.dp)
                             .testTag("settings_neural_reset_row"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -492,7 +429,7 @@ fun SettingsScreen(
                                     color = colors.espresso
                                 )
                                 Text(
-                                    text = "Clear captured signals & re-run fresh self-calibration",
+                                    text = "Clear captured signals & re-calibrate",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.taupe
                                 )
@@ -502,7 +439,7 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(colors.card)
+                                .background(colors.softSurface)
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
@@ -515,23 +452,75 @@ fun SettingsScreen(
                 }
             }
 
-            // Policy / Mechanics Reference Summary
+            // Home Screen Widgets Studio
             item {
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "VAULT & LOCK-IN RULES",
+                        text = "HOME SCREEN WIDGETS",
                         style = AccessMonoStyles.TelemetrySmall,
                         color = colors.taupe
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "• Daily allowance automatically equals today's Calendar scroll schedules — unused scheduled time banks once per window (never double-counted).\n" +
-                            "• Saved scroll minutes expire after 7 days (oldest spent first). Achievement & Strict Day rewards never expire.\n" +
-                            "• Emergency pop-up borrows (2m–15m) deduct 2× from your Time Vault.\n" +
-                            "• Strict Lock-In Days allow 15m/day shared across distracting apps, lock Vault spending, and reward +20m permanent Vault per day.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.taupe
-                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AccessWidgetKind.entries.forEach { kind ->
+                            val isMaster = kind == AccessWidgetKind.MASTER_HUB
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(colors.softSurface)
+                                    .clickable { onPinWidget(kind) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("settings_pin_widget_${kind.id}"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Widgets,
+                                        contentDescription = kind.title,
+                                        tint = if (isMaster) colors.terracotta else colors.espresso,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "${kind.title} · ${kind.sizeSpec}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.espresso,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = kind.subtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.taupe,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (isMaster) colors.matteBlack else colors.card)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        text = "Add",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isMaster) colors.onMatteBlack else colors.espresso
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -550,7 +539,7 @@ fun SettingsScreen(
             },
             text = {
                 Text(
-                    text = "This clears all recorded urge signals and resets the on-device neural weights. Access will automatically start learning fresh from your device history.",
+                    text = "Clears recorded urge signals and resets on-device weights. Access will start calibrating fresh.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.taupe
                 )
@@ -572,6 +561,55 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showAccessibilityDisclosureDialog) {
+        AlertDialog(
+            onDismissRequest = { showAccessibilityDisclosureDialog = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = "Accessibility Service Disclosure",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.espresso
+                )
+            },
+            text = {
+                Text(
+                    text = "Access uses the Android Accessibility Service API strictly on-device to detect short-form video feeds (Reels, Shorts, Spotlight, TikTok, X, Reddit) inside supported social apps.\n\n" +
+                        "Access never reads passwords, messages, banking apps, or payment apps, and never transmits screen content off your device. Pause it in 1 tap anytime before opening payment apps.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.taupe
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAccessibilityDisclosureDialog = false
+                        UsageStatsTracker.openAccessibilitySettings(context)
+                    },
+                    modifier = Modifier.testTag("accessibility_disclosure_accept_button")
+                ) {
+                    Text("Continue to Settings", color = colors.terracotta)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAccessibilityDisclosureDialog = false },
+                    modifier = Modifier.testTag("accessibility_disclosure_cancel_button")
+                ) {
+                    Text("Not Now", color = colors.espresso)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsRowDivider() {
+    HorizontalDivider(
+        color = AccessTokens.colors.stone.copy(alpha = 0.14f),
+        modifier = Modifier.padding(vertical = 8.dp)
+    )
 }
 
 @Composable
@@ -589,6 +627,7 @@ private fun SettingsPermissionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 60.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(colors.softSurface)
             .clickable(onClick = onClick)
@@ -612,12 +651,16 @@ private fun SettingsPermissionRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = colors.espresso
+                    color = colors.espresso,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.taupe
+                    color = colors.taupe,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -640,7 +683,7 @@ private fun SettingsPermissionRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (granted) {
+                    if (granted && actionLabel.contains("Sync", ignoreCase = true)) {
                         Icon(
                             imageVector = Icons.Rounded.Sync,
                             contentDescription = null,
@@ -670,7 +713,9 @@ private fun SettingsToggleRow(
 ) {
     val colors = AccessTokens.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -689,26 +734,24 @@ private fun SettingsToggleRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = colors.espresso
+                    color = colors.espresso,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.taupe
+                    color = colors.taupe,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
         Spacer(modifier = Modifier.width(8.dp))
-        Switch(
+        AccessSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onMatteBlack,
-                checkedTrackColor = colors.matteBlack,
-                uncheckedThumbColor = colors.espresso,
-                uncheckedTrackColor = colors.softSurface
-            ),
-            modifier = Modifier.testTag(testTag)
+            testTag = testTag
         )
     }
 }

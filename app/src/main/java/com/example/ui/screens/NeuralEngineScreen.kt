@@ -9,7 +9,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -68,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.NeuralContextState
@@ -77,9 +77,13 @@ import com.example.data.local.NeuralOutcome
 import com.example.data.local.NeuralTrigger
 import com.example.data.local.UrgeTelemetryEvent
 import com.example.neural.FeatureAttribution
-import com.example.neural.LiveDeviceContext
 import com.example.neural.NeuralUiState
+import com.example.service.AccessHapticEngine
+import com.example.service.AccessSoundEngine
 import com.example.service.UsageStatsTracker
+import com.example.ui.components.AccessSecondaryPillButton
+import com.example.ui.components.AccessSegmentedControl
+import com.example.ui.components.AccessTopBar
 import com.example.ui.components.SettingsGearButton
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
@@ -130,13 +134,19 @@ fun NeuralEngineScreen(
         else -> colors.lavender
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "neural_learning_pulse")
-    val learningPulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "neural_pulse_alpha"
-    )
+    val isActivelyLearning = neuralState.isTraining || neuralState.isBootstrapping
+    val learningPulseAlpha = if (isActivelyLearning) {
+        val pulseTransition = rememberInfiniteTransition(label = "neural_learning_pulse")
+        val animated by pulseTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "neural_pulse_alpha"
+        )
+        animated
+    } else {
+        1f
+    }
 
     Box(
         modifier = modifier
@@ -152,66 +162,29 @@ fun NeuralEngineScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 124.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Minimal Top Bar with optional compact + Check-In pill & Settings Gear
+            // Unified Header
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Neural",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.espresso
-                        )
-                        Text(
-                            text = "AUTONOMOUS ON-DEVICE • ${neuralState.eventCount} SIGNALS",
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = colors.taupe
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
+                AccessTopBar(
+                    title = "Neural",
+                    subtitle = "ON-DEVICE • ${neuralState.eventCount} SIGNALS",
+                    trailing = {
+                        AccessSecondaryPillButton(
+                            text = "Check-In",
+                            icon = Icons.Rounded.Add,
                             onClick = { showCheckInSheet = true },
-                            shape = RoundedCornerShape(999.dp),
-                            color = colors.card,
-                            modifier = Modifier.testTag("neural_quick_checkin_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = "Optional quick check-in",
-                                    tint = colors.espresso,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Check-In",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.espresso
-                                )
-                            }
-                        }
-
+                            testTag = "neural_quick_checkin_button"
+                        )
                         SettingsGearButton(onClick = onOpenSettings)
                     }
-                }
+                )
             }
 
-            // Zero-Chrome Floating Autonomous Hero directly on the matte canvas
+            // Airy Hero Risk Readout + Sliding Segment Switcher
             item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 2.dp),
+                        .padding(top = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
@@ -222,13 +195,12 @@ fun NeuralEngineScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "${neuralState.currentRiskPercent}%",
-                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 64.sp),
+                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 62.sp),
                         color = riskColor,
                         modifier = Modifier.testTag("neural_hero_risk")
                     )
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Auto-detected zero-GPS context badge
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -267,13 +239,10 @@ fun NeuralEngineScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Autonomous self-learning status line (read-only)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.alpha(
-                            if (neuralState.isTraining || neuralState.isBootstrapping) learningPulseAlpha else 1f
-                        )
+                        modifier = Modifier.alpha(if (isActivelyLearning) learningPulseAlpha else 1f)
                     ) {
                         StatusDotLabel(
                             label = neuralState.autonomousStatusLabel,
@@ -291,12 +260,20 @@ fun NeuralEngineScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                    NeuralSegmentSwitcher(
-                        selected = activeTab,
-                        logCount = neuralState.recentEvents.size,
-                        onSelect = { activeTab = it }
+                    val tabs = NeuralSectionTab.entries
+                    AccessSegmentedControl(
+                        items = tabs.map { tab ->
+                            if (tab == NeuralSectionTab.LOG && neuralState.recentEvents.isNotEmpty()) {
+                                "${tab.label} (${neuralState.recentEvents.size})"
+                            } else {
+                                tab.label
+                            }
+                        },
+                        selectedIndex = tabs.indexOf(activeTab).coerceAtLeast(0),
+                        onSelect = { idx -> activeTab = tabs[idx] },
+                        testTagForIndex = { idx -> "neural_tab_${tabs[idx].name.lowercase()}" }
                     )
                 }
             }
@@ -311,6 +288,7 @@ fun NeuralEngineScreen(
                         }
                     }
 
+                    // Card 1: Interactive 24h Urge Forecast with watch-detent scrubbing
                     item {
                         HourlyRiskCurveCard(
                             hourlyCurve = neuralState.hourlyRiskCurve,
@@ -318,14 +296,9 @@ fun NeuralEngineScreen(
                         )
                     }
 
+                    // Card 2: Unified Live Guard & Context Card (replaces 2 separate verbose cards)
                     item {
-                        LiveSignalsReadoutCard(
-                            liveContext = neuralState.liveContext
-                        )
-                    }
-
-                    item {
-                        AutonomousHealthCard(
+                        UnifiedGuardContextCard(
                             neuralState = neuralState,
                             strictModeActive = strictModeActive,
                             stageColor = stageColor,
@@ -352,34 +325,13 @@ fun NeuralEngineScreen(
                 }
 
                 NeuralSectionTab.LOG -> {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "PASSIVE & CHECK-IN TELEMETRY",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.taupe
-                            )
-                            Text(
-                                text = "${neuralState.recentEvents.size} SIGNALS",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.taupe
-                            )
-                        }
-                    }
-
                     if (neuralState.recentEvents.isEmpty()) {
                         item {
                             BentoCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
                                         text = "Listening quietly in the background",
@@ -387,23 +339,15 @@ fun NeuralEngineScreen(
                                         color = colors.espresso
                                     )
                                     Text(
-                                        text = "Access automatically captures urge spikes, resisted exits, and clean focus hours. Optional check-ins are always welcome.",
+                                        text = "Urge spikes, resisted exits, and clean focus hours are logged automatically.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.taupe
                                     )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Surface(
-                                        onClick = { showCheckInSheet = true },
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = colors.matteBlack
-                                    ) {
-                                        Text(
-                                            text = "Optional Quick Check-In",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = colors.onMatteBlack,
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                                        )
-                                    }
+                                    AccessSecondaryPillButton(
+                                        text = "Quick Check-In",
+                                        active = true,
+                                        onClick = { showCheckInSheet = true }
+                                    )
                                 }
                             }
                         }
@@ -438,9 +382,12 @@ private fun UsageBootstrapCalloutCard(
 ) {
     val colors = AccessTokens.colors
     BentoCard(
+        onClick = {
+            AccessHapticEngine.tapLight()
+            onGrantUsageAccess()
+        },
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onGrantUsageAccess)
             .testTag("neural_bootstrap_usage_card")
     ) {
         Row(
@@ -464,70 +411,21 @@ private fun UsageBootstrapCalloutCard(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Jump-Start from 7-Day History",
+                    text = "Calibrate from 7-Day History",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.espresso
                 )
                 Text(
-                    text = "Grant Usage Access so the model calibrates immediately from recent sessions.",
+                    text = "Grant Usage Access for instant rhythm baseline.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.taupe
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.matteBlack)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = "Enable",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.onMatteBlack
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun NeuralSegmentSwitcher(
-    selected: NeuralSectionTab,
-    logCount: Int,
-    onSelect: (NeuralSectionTab) -> Unit
-) {
-    val colors = AccessTokens.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(999.dp))
-            .background(colors.card)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        NeuralSectionTab.entries.forEach { tab ->
-            val active = tab == selected
-            val label = if (tab == NeuralSectionTab.LOG && logCount > 0) {
-                "${tab.label} ($logCount)"
-            } else {
-                tab.label
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (active) colors.matteBlack else Color.Transparent)
-                    .clickable { onSelect(tab) }
-                    .padding(vertical = 11.dp)
-                    .testTag("neural_tab_${tab.name.lowercase()}"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (active) colors.onMatteBlack else colors.taupe
-                )
-            }
+            AccessSecondaryPillButton(
+                text = "Enable",
+                active = true,
+                onClick = onGrantUsageAccess
+            )
         }
     }
 }
@@ -544,6 +442,14 @@ private fun HourlyRiskCurveCard(
     val selectedRisk = ((points.getOrElse(selectedHour) { 0f }) * 100f).roundToInt()
     val thresholdPct = (threshold * 100f).roundToInt()
 
+    fun scrubToHour(idx: Int) {
+        if (idx != selectedHour) {
+            selectedHour = idx
+            AccessHapticEngine.dialDetent(idx / 23f)
+            AccessSoundEngine.playDialTick(0.25f + (idx / 23f) * 0.55f)
+        }
+    }
+
     BentoCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -552,15 +458,14 @@ private fun HourlyRiskCurveCard(
         ) {
             Column {
                 Text(
-                    text = "AUTO-CALIBRATED THRESHOLD • ${thresholdPct}%",
-                    style = AccessMonoStyles.TelemetrySmall,
-                    color = colors.taupe
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "24-Hour Urge Forecast",
+                    text = "24-Hour Forecast",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.espresso
+                )
+                Text(
+                    text = "Scrub hours • Alert threshold $thresholdPct%",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.taupe
                 )
             }
             Box(
@@ -595,13 +500,13 @@ private fun HourlyRiskCurveCard(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(152.dp)
+                .height(148.dp)
                 .pointerInput(points) {
                     detectTapGestures { offset ->
                         val idx = ((offset.x / size.width.coerceAtLeast(1)) * 23f)
                             .roundToInt()
                             .coerceIn(0, 23)
-                        selectedHour = idx
+                        scrubToHour(idx)
                     }
                 }
                 .pointerInput(points) {
@@ -609,7 +514,7 @@ private fun HourlyRiskCurveCard(
                         val idx = ((change.position.x / size.width.coerceAtLeast(1)) * 23f)
                             .roundToInt()
                             .coerceIn(0, 23)
-                        selectedHour = idx
+                        scrubToHour(idx)
                     }
                 }
         ) {
@@ -629,7 +534,6 @@ private fun HourlyRiskCurveCard(
                 )
             }
 
-            // Dashed auto-calibrated threshold line
             val threshY = topPad + usableH * (1f - threshold.coerceIn(0f, 1f))
             drawLine(
                 color = thresholdColor,
@@ -701,74 +605,7 @@ private fun HourlyRiskCurveCard(
 }
 
 @Composable
-private fun LiveSignalsReadoutCard(
-    liveContext: LiveDeviceContext
-) {
-    val colors = AccessTokens.colors
-    BentoCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Sensors,
-                    contentDescription = "Passive device signals",
-                    tint = colors.lavender,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "LIVE CONTEXT SIGNALS",
-                    style = AccessMonoStyles.TelemetrySmall,
-                    color = colors.taupe
-                )
-            }
-            Text(
-                text = "ZERO-GPS",
-                style = AccessMonoStyles.TelemetrySmall,
-                color = colors.lavender
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Text(
-            text = liveContext.contextState.label,
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.espresso
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            liveContext.signalBadges.forEach { badge ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.softSurface)
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        text = badge,
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.espresso
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AutonomousHealthCard(
+private fun UnifiedGuardContextCard(
     neuralState: NeuralUiState,
     strictModeActive: Boolean,
     stageColor: Color,
@@ -780,13 +617,6 @@ private fun AutonomousHealthCard(
         animationSpec = spring(),
         label = "neural_maturity_progress"
     )
-    val lastSyncLabel = remember(neuralState.lastTrainedMs) {
-        if (neuralState.lastTrainedMs > 0L) {
-            SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(neuralState.lastTrainedMs))
-        } else {
-            "Waiting for first signals"
-        }
-    }
 
     BentoCard(
         modifier = Modifier.fillMaxWidth(),
@@ -800,7 +630,7 @@ private fun AutonomousHealthCard(
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -821,55 +651,28 @@ private fun AutonomousHealthCard(
                         text = when {
                             neuralState.autoGuardPausedByUser -> "Auto-Guard Paused"
                             neuralState.isReady -> "Autonomous Guard Armed"
-                            else -> "Self-Calibration In Progress"
+                            else -> "Self-Calibrating"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.espresso
                     )
                     Text(
                         text = when {
-                            neuralState.autoGuardPausedByUser ->
-                                "Passive learning continues quietly. Resume anytime in Settings."
-                            neuralState.isReady && strictModeActive ->
-                                "Automatically pauses high-risk Reels & Shorts and adapts to your feedback."
-                            neuralState.isReady ->
-                                "Automatically surfaces calm nudges during elevated urge windows."
-                            else ->
-                                "Trains and tunes its own threshold automatically as signals arrive."
+                            neuralState.autoGuardPausedByUser -> "Passive learning continues quietly"
+                            neuralState.isReady && strictModeActive -> "Pauses high-risk Reels & Shorts automatically"
+                            neuralState.isReady -> "Surfaces calm nudges in peak urge hours"
+                            else -> "${neuralState.eventCount} of 12 balanced signals collected"
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = colors.taupe
+                        color = colors.taupe,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
-        HorizontalDivider(color = colors.stone.copy(alpha = 0.15f))
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "${neuralState.positiveCount} URGE • ${neuralState.negativeCount} CALM",
-                style = AccessMonoStyles.TelemetrySmall,
-                color = colors.taupe
-            )
-            Text(
-                text = if (neuralState.valAccuracy > 0f) {
-                    "VAL ${(neuralState.valAccuracy * 100f).roundToInt()}% • PREC ${(neuralState.validationPrecision * 100f).roundToInt()}%"
-                } else {
-                    "TARGET 12 BALANCED"
-                },
-                style = AccessMonoStyles.TelemetrySmall,
-                color = stageColor
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         LinearProgressIndicator(
             progress = { animatedProgress },
@@ -881,6 +684,34 @@ private fun AutonomousHealthCard(
                 .clip(RoundedCornerShape(999.dp))
         )
 
+        if (neuralState.liveContext.signalBadges.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(14.dp))
+            HorizontalDivider(color = colors.stone.copy(alpha = 0.14f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                neuralState.liveContext.signalBadges.forEach { badge ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.softSurface)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = badge,
+                            style = AccessMonoStyles.TelemetrySmall,
+                            color = colors.espresso
+                        )
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(12.dp))
 
         Row(
@@ -889,19 +720,20 @@ private fun AutonomousHealthCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "UPDATED $lastSyncLabel",
+                text = if (neuralState.valAccuracy > 0f) {
+                    "Accuracy ${(neuralState.valAccuracy * 100f).roundToInt()}% • Zero-GPS"
+                } else {
+                    "Zero-GPS • Private on-device"
+                },
                 style = AccessMonoStyles.TelemetrySmall,
                 color = colors.taupe
             )
-            Text(
-                text = if (neuralState.autoGuardPausedByUser) "Resume in Settings" else "Pause in Settings",
-                style = AccessMonoStyles.TelemetrySmall,
-                color = colors.espresso,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onOpenSettings)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .testTag("neural_settings_shortcut")
+            AccessSecondaryPillButton(
+                text = if (neuralState.autoGuardPausedByUser) "Resume" else "Controls",
+                containerColor = colors.softSurface,
+                contentColor = colors.espresso,
+                onClick = onOpenSettings,
+                testTag = "neural_settings_shortcut"
             )
         }
     }
@@ -1021,22 +853,18 @@ private fun LearnedInsightsCard(
         Spacer(modifier = Modifier.height(12.dp))
 
         val list = insights.ifEmpty {
-            listOf("Passively learning from your phone rhythm to surface personal urge triggers.")
+            listOf("Learning quietly from your phone rhythm to surface personal urge triggers.")
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             list.forEach { insight ->
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.softSurface)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
                             .width(3.dp)
-                            .height(28.dp)
+                            .height(24.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(colors.lavender)
                     )
@@ -1092,7 +920,7 @@ private fun VulnerabilityBreakdownCard(events: List<UrgeTelemetryEvent>) {
 
         if (contextCounts.isEmpty() && triggerCounts.isEmpty() && platformCounts.isEmpty()) {
             Text(
-                text = "As sessions accumulate automatically, your highest-risk behavioral states and apps appear here.",
+                text = "Your highest-risk behavioral states and apps appear here as signals build.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.taupe
             )
@@ -1100,7 +928,7 @@ private fun VulnerabilityBreakdownCard(events: List<UrgeTelemetryEvent>) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (contextCounts.isNotEmpty()) {
                     BreakdownGroup(
-                        title = "AUTO CONTEXT STATES",
+                        title = "CONTEXT STATES",
                         rows = contextCounts.map { (key, count) ->
                             val label = NeuralContextState.entries.firstOrNull { it.name == key }?.label ?: key
                             label to count
@@ -1233,7 +1061,9 @@ private fun UrgeEventRow(
                         Text(
                             text = event.targetDisplayName.ifBlank { "Calm Window" },
                             style = MaterialTheme.typography.titleMedium,
-                            color = colors.espresso
+                            color = colors.espresso,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Box(
                             modifier = Modifier
@@ -1256,7 +1086,9 @@ private fun UrgeEventRow(
                     Text(
                         text = "${timeFmt.format(Date(event.timestampMs))} • ${contextEnum.shortLabel} • ${sourceEnum.label}$moodSuffix",
                         style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
+                        color = colors.taupe,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

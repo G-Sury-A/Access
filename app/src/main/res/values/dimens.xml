@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Master Hub: 4x3 default, resizable 4x2 up to 5x4 -->
+    <dimen name="widget_master_min_width">250dp</dimen>
+    <dimen name="widget_master_min_height">130dp</dimen>
+    <dimen name="widget_master_min_resize_width">250dp</dimen>
+    <dimen name="widget_master_min_resize_height">110dp</dimen>
+    <dimen name="widget_master_max_resize_width">520dp</dimen>
+    <dimen name="widget_master_max_resize_height">460dp</dimen>
+
+    <!-- Focus Ring & Neural Pulse: 2x2 default, resizable 2x2 up to 4x2 -->
+    <dimen name="widget_compact_min_width">120dp</dimen>
+    <dimen name="widget_compact_min_height">110dp</dimen>
+    <dimen name="widget_compact_min_resize_width">110dp</dimen>
+    <dimen name="widget_compact_min_resize_height">110dp</dimen>
+    <dimen name="widget_compact_max_resize_width">460dp</dimen>
+    <dimen name="widget_compact_max_resize_height">260dp</dimen>
+
+    <!-- Time Vault: 2x1 default, resizable 2x1 up to 4x2 -->
+    <dimen name="widget_vault_min_width">120dp</dimen>
+    <dimen name="widget_vault_min_height">56dp</dimen>
+    <dimen name="widget_vault_min_resize_width">110dp</dimen>
+    <dimen name="widget_vault_min_resize_height">56dp</dimen>
+    <dimen name="widget_vault_max_resize_width">460dp</dimen>
+    <dimen name="widget_vault_max_resize_height">240dp</dimen>
+
+    <!-- Fallback corner radius on Android 11 and below -->
+    <dimen name="widget_fallback_radius">24dp</dimen>
+</resources>

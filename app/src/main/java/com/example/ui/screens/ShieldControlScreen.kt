@@ -4,7 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,7 +39,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,13 +49,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.PlatformCategory
 import com.example.domain.AccessRepository
+import com.example.service.AccessHapticEngine
+import com.example.service.AccessSoundEngine
+import com.example.ui.components.AccessSecondaryPillButton
+import com.example.ui.components.AccessTopBar
 import com.example.ui.components.CurvedRadialDialOverlay
 import com.example.ui.components.SculpturalAppEmblem
 import com.example.ui.components.SettingsGearButton
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
 import com.example.viewmodel.AccessUiState
@@ -84,6 +93,16 @@ fun ShieldControlScreen(
     val lockdownActive = state.isFocusLockdownActive
     val remainingSec = state.focusLockdownRemainingSeconds
 
+    // Tactile watch-detent haptic when swiping across platform emblems
+    var lastSettledPage by remember { mutableIntStateOf(pagerState.settledPage) }
+    LaunchedEffect(pagerState.settledPage) {
+        if (pagerState.settledPage != lastSettledPage) {
+            lastSettledPage = pagerState.settledPage
+            AccessHapticEngine.tabSelect()
+            AccessSoundEngine.playDialTick(0.45f)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -98,264 +117,217 @@ fun ShieldControlScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 124.dp)
         ) {
-            // Minimal airy header with Focus Dial pill + Settings Gear
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Shield",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.espresso
-                    )
-                    Text(
-                        text = when {
-                            state.isStrictDayToday ->
-                                "STRICT LOCK-IN • ${formatCountdownClock(state.strictDayRemainingSeconds.toLong())} SHARED LEFT"
-                            lockdownActive ->
-                                "FOCUS LOCKDOWN • OVERRIDING CALENDAR"
-                            else ->
-                                "${rules.count { it.shieldEnabled }} OF ${rules.size} PLATFORMS GUARDED"
-                        },
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = if (lockdownActive || state.isStrictDayToday) colors.terracotta else colors.taupe
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Instant Focus Lockdown Dial button
-                    Surface(
+            // Unified Header
+            AccessTopBar(
+                title = "Shield",
+                subtitle = when {
+                    state.isStrictDayToday ->
+                        "STRICT DAY • ${formatCountdownClock(state.strictDayRemainingSeconds.toLong())} LEFT"
+                    lockdownActive ->
+                        "FOCUS LOCK • ${formatCountdownClock(remainingSec)}"
+                    else ->
+                        "${rules.count { it.shieldEnabled }} OF ${rules.size} GUARDED"
+                },
+                subtitleAccent = lockdownActive || state.isStrictDayToday,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                trailing = {
+                    AccessSecondaryPillButton(
+                        text = if (lockdownActive) formatCountdownClock(remainingSec) else "Dial",
+                        icon = Icons.Rounded.Timer,
+                        iconTint = colors.terracotta,
+                        active = lockdownActive,
                         onClick = { showRadialDial = true },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (lockdownActive) colors.matteBlack else colors.card,
-                        modifier = Modifier.testTag("open_radial_dial_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Timer,
-                                contentDescription = "Open Focus Lockdown Dial",
-                                tint = colors.terracotta,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (lockdownActive) formatCountdownClock(remainingSec) else "Dial",
-                                style = AccessMonoStyles.TelemetryMedium,
-                                color = if (lockdownActive) colors.onMatteBlack else colors.espresso
-                            )
-                        }
-                    }
-
+                        testTag = "open_radial_dial_button"
+                    )
                     SettingsGearButton(
                         onClick = onOpenSettings,
                         hasSetupAlert = !state.accessibilityEnabled
                     )
                 }
-            }
+            )
 
-            // Slim 1-line setup nudge ONLY if Accessibility Service is not yet enabled (full setup moved to Settings)
-            if (!state.accessibilityEnabled) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp)
-                ) {
-                    Surface(
-                        onClick = onOpenSettings,
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.terracotta.copy(alpha = 0.14f),
+            // Single contextual status slot (never stacks 3 banners above the emblem showcase)
+            when {
+                lockdownActive -> {
+                    val totalSec = (state.userState.focusLockdownDurationMins.coerceAtLeast(1) * 60L)
+                    val progress = (1f - (remainingSec.toFloat() / totalSec.toFloat())).coerceIn(0f, 1f)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("shield_setup_nudge")
+                            .padding(horizontal = 20.dp, vertical = 4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AccessibilityNew,
-                                    contentDescription = "Setup needed",
-                                    tint = colors.terracotta,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Enable Scroll Shield Service in Settings",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.espresso
-                                )
-                            }
-                            Text(
-                                text = "SETUP →",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.terracotta
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Active Strict Lock-In Day banner when scheduled today
-            if (state.isStrictDayToday) {
-                val period = state.activeStrictPeriodToday
-                val usedRatio = (state.todayRecord.strictDayUsedSeconds.toFloat() /
-                    AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS.toFloat()).coerceIn(0f, 1f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                ) {
-                    BentoCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("shield_strict_day_card"),
-                        showDotMatrix = true
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "STRICT LOCK-IN • ${period?.label?.uppercase() ?: "ACTIVE"}",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.terracotta
-                            )
-                            Text(
-                                text = "+20M REWARD",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.sage
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "${formatCountdownClock(state.strictDayRemainingSeconds.toLong())} left in 15m shared pool • Vault locked",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.espresso
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LinearProgressIndicator(
-                            progress = { usedRatio },
-                            color = colors.terracotta,
-                            trackColor = colors.softSurface,
+                        BentoCard(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                        )
+                                .testTag("active_focus_lockdown_card"),
+                            showDotMatrix = true
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "FOCUS LOCKDOWN ACTIVE",
+                                        style = AccessMonoStyles.TelemetrySmall,
+                                        color = colors.terracotta
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = formatCountdownClock(remainingSec),
+                                        style = MaterialTheme.typography.displayMedium.copy(fontSize = 32.sp),
+                                        color = colors.espresso
+                                    )
+                                }
+                                AccessSecondaryPillButton(
+                                    text = "End Early",
+                                    containerColor = colors.softSurface,
+                                    contentColor = colors.espresso,
+                                    playHaptic = false,
+                                    onClick = onCancelFocusLockdown,
+                                    testTag = "cancel_focus_lockdown_button"
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                color = colors.terracotta,
+                                trackColor = colors.softSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                        }
                     }
                 }
-            }
 
-            // Live Focus Lockdown Countdown Card when Dial timer is active
-            if (lockdownActive) {
-                val totalSec = (state.userState.focusLockdownDurationMins.coerceAtLeast(1) * 60L)
-                val progress = (1f - (remainingSec.toFloat() / totalSec.toFloat())).coerceIn(0f, 1f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                ) {
-                    BentoCard(
+                state.isStrictDayToday -> {
+                    val period = state.activeStrictPeriodToday
+                    val usedRatio = (state.todayRecord.strictDayUsedSeconds.toFloat() /
+                        AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS.toFloat()).coerceIn(0f, 1f)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("active_focus_lockdown_card"),
-                        showDotMatrix = true
+                            .padding(horizontal = 20.dp, vertical = 4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        BentoCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("shield_strict_day_card"),
+                            showDotMatrix = true
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "INSTANT FOCUS LOCKDOWN ACTIVE",
+                                    text = "STRICT • ${period?.label?.uppercase() ?: "ACTIVE"}",
                                     style = AccessMonoStyles.TelemetrySmall,
                                     color = colors.terracotta
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = formatCountdownClock(remainingSec),
-                                    style = MaterialTheme.typography.displayMedium.copy(fontSize = 36.sp),
+                                    text = "${formatCountdownClock(state.strictDayRemainingSeconds.toLong())} LEFT",
+                                    style = AccessMonoStyles.TelemetrySmall,
                                     color = colors.espresso
                                 )
-                                Text(
-                                    text = if (state.userState.focusLockdownDurationMins >= 60) {
-                                        "Overrides Calendar • Finish for +15m permanent Vault"
-                                    } else {
-                                        "Overrides Calendar • Finish for +${state.userState.focusLockdownDurationMins * 3} pts"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.taupe
-                                )
                             }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { usedRatio },
+                                color = colors.terracotta,
+                                trackColor = colors.softSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                        }
+                    }
+                }
 
-                            Surface(
-                                onClick = onCancelFocusLockdown,
-                                shape = RoundedCornerShape(999.dp),
-                                color = colors.softSurface,
-                                modifier = Modifier.testTag("cancel_focus_lockdown_button")
+                !state.accessibilityEnabled -> {
+                    val nudgeInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                AccessHapticEngine.tapLight()
+                                onOpenSettings()
+                            },
+                            interactionSource = nudgeInteraction,
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.terracotta.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .tactilePressScale(nudgeInteraction)
+                                .testTag("shield_setup_nudge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccessibilityNew,
+                                        contentDescription = "Setup needed",
+                                        tint = colors.terracotta,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Enable Scroll Shield in Settings",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.espresso,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
-                                    text = "End Early",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.espresso,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    text = "SETUP →",
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = colors.terracotta
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            color = colors.terracotta,
-                            trackColor = colors.softSurface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                        )
                     }
                 }
             }
 
-            // Hero Sculptural 3D App Emblem Horizontal Carousel
+            // Refined Sculptural 3D App Emblem Showcase (4:3 proportion keeps controls above the fold)
             if (rules.isNotEmpty()) {
                 HorizontalPager(
                     state = pagerState,
-                    contentPadding = PaddingValues(horizontal = 36.dp),
-                    pageSpacing = 18.dp,
+                    contentPadding = PaddingValues(horizontal = 32.dp),
+                    pageSpacing = 16.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp)
                         .testTag("shield_emblem_pager")
                 ) { page ->
                     val rule = rules[page]
+                    val pillInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 22.dp),
+                            .padding(bottom = 24.dp),
                         contentAlignment = Alignment.BottomCenter
                     ) {
                         SculpturalAppEmblem(
                             rule = rule,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(1f)
+                                .aspectRatio(1.22f)
                         )
 
                         val isLocked = rule.strictLockdown || lockdownActive || state.isStrictDayToday
@@ -370,17 +342,20 @@ fun ShieldControlScreen(
                             state.isStrictDayToday -> "Strict Day"
                             lockdownActive -> "Focus Lock"
                             rule.strictLockdown -> "Lockdown"
-                            rule.shieldEnabled -> "Blocked"
+                            rule.shieldEnabled -> "Guarded"
                             else -> "Paused"
                         }
 
                         Surface(
                             onClick = { onTogglePlatformShield(rule.packageName) },
+                            interactionSource = pillInteraction,
                             shape = RoundedCornerShape(999.dp),
                             color = pillBg,
                             shadowElevation = 6.dp,
                             modifier = Modifier
-                                .offset(y = 18.dp)
+                                .offset(y = 20.dp)
+                                .heightIn(min = 48.dp)
+                                .tactilePressScale(pillInteraction)
                                 .testTag("emblem_status_pill_${rule.shortCode.lowercase()}")
                         ) {
                             Row(
@@ -404,8 +379,8 @@ fun ShieldControlScreen(
                     }
                 }
 
-                // Subtle dash pagination (`— — —`)
-                Spacer(modifier = Modifier.height(10.dp))
+                // Minimal dash pagination
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -425,13 +400,10 @@ fun ShieldControlScreen(
                 }
             }
 
-            // Active platform precision controls
+            // Clean Platform Precision Control Card
             if (activeRule != null) {
-                Spacer(modifier = Modifier.height(22.dp))
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+                Spacer(modifier = Modifier.height(18.dp))
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                     BentoCard(
                         modifier = Modifier.fillMaxWidth(),
                         showDotMatrix = activeRule.strictLockdown || lockdownActive || state.isStrictDayToday
@@ -441,44 +413,34 @@ fun ShieldControlScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = activeRule.displayName,
                                     style = MaterialTheme.typography.titleLarge,
-                                    color = colors.espresso
+                                    color = colors.espresso,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "${if (activeRule.category == PlatformCategory.SHORT_FORM.name) "SHORT-FORM" else "INFINITE FEED"} • ${activeRule.blockedCount} BLOCKED",
+                                    text = "${if (activeRule.category == PlatformCategory.SHORT_FORM.name) "SHORT-FORM" else "FEED"} • ${activeRule.blockedCount} BLOCKED",
                                     style = AccessMonoStyles.TelemetrySmall,
                                     color = colors.taupe
                                 )
                             }
 
-                            Surface(
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            AccessSecondaryPillButton(
+                                text = if (activeRule.strictLockdown) "Locked" else "Lockdown",
+                                icon = Icons.Rounded.Lock,
+                                active = activeRule.strictLockdown,
+                                containerColor = if (activeRule.strictLockdown) colors.matteBlack else colors.softSurface,
+                                contentColor = if (activeRule.strictLockdown) colors.onMatteBlack else colors.espresso,
+                                playHaptic = false,
                                 onClick = { onTogglePlatformLockdown(activeRule.packageName) },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (activeRule.strictLockdown) colors.matteBlack else colors.softSurface,
-                                modifier = Modifier.testTag("platform_lockdown_toggle")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lock,
-                                        contentDescription = "Toggle lockdown",
-                                        tint = if (activeRule.strictLockdown) colors.onMatteBlack else colors.espresso,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = if (activeRule.strictLockdown) "Locked" else "Lockdown",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (activeRule.strictLockdown) colors.onMatteBlack else colors.espresso
-                                    )
-                                }
-                            }
+                                testTag = "platform_lockdown_toggle"
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(14.dp))
@@ -487,63 +449,25 @@ fun ShieldControlScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Open Instant Focus Lockdown Dial
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(colors.matteBlack)
-                                    .clickable { showRadialDial = true }
-                                    .padding(vertical = 12.dp)
-                                    .testTag("calibrate_dial_chip"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Timer,
-                                        contentDescription = "Start Focus Lockdown",
-                                        tint = colors.onMatteBlack,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (lockdownActive) "Extend Lock" else "Focus Lock",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.onMatteBlack
-                                    )
-                                }
-                            }
+                            AccessSecondaryPillButton(
+                                text = if (lockdownActive) "Extend Lock" else "Focus Lock",
+                                icon = Icons.Rounded.Timer,
+                                containerColor = colors.matteBlack,
+                                contentColor = colors.onMatteBlack,
+                                onClick = { showRadialDial = true },
+                                modifier = Modifier.weight(1f),
+                                testTag = "calibrate_dial_chip"
+                            )
 
-                            // Open 2x Impulse Borrow Pop-up Tab (or record block if Stay Focused)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(colors.terracotta)
-                                    .clickable { showImpulsePopup = true }
-                                    .padding(vertical = 12.dp)
-                                    .testTag("test_shield_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Bolt,
-                                        contentDescription = "Open 2x Vault Borrow Pop-up",
-                                        tint = colors.onTerracotta,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = "2× Pop-up",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.onTerracotta
-                                    )
-                                }
-                            }
+                            AccessSecondaryPillButton(
+                                text = "2× Pop-up",
+                                icon = Icons.Rounded.Bolt,
+                                containerColor = colors.terracotta,
+                                contentColor = colors.onTerracotta,
+                                onClick = { showImpulsePopup = true },
+                                modifier = Modifier.weight(1f),
+                                testTag = "test_shield_button"
+                            )
                         }
                     }
                 }
@@ -566,7 +490,7 @@ fun ShieldControlScreen(
             )
         }
 
-        // In-app 2x Vault Interest Impulse Borrow Pop-up Tab
+        // In-app 2x Vault Interest Impulse Borrow Modal
         if (showImpulsePopup && activeRule != null) {
             ImpulseBorrowPopupDialog(
                 platformName = activeRule.displayName,

@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +32,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.cloud.GoogleAuthManager
+import com.example.service.AccessHapticEngine
+import com.example.ui.components.AccessPrimaryPillButton
+import com.example.ui.components.AccessSecondaryPillButton
+import com.example.ui.components.AccessStickySheetShell
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
 import com.example.viewmodel.AccessUiState
@@ -62,27 +64,116 @@ fun CloudSyncSheetContent(
         "Not synced yet"
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Column {
-            Text(
-                text = "Storage & Cloud Sync",
-                style = MaterialTheme.typography.headlineMedium,
-                color = colors.espresso
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Local on-device Room storage is primary. Optionally sign in with Google to back up your streaks, Time Vault, and schedules to Firestore.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.taupe
-            )
-        }
+    AccessStickySheetShell(
+        eyebrow = if (state.cloudUid != null) "CLOUD BACKUP CONNECTED" else "OFFLINE-FIRST STORAGE",
+        title = "Storage & Cloud Sync",
+        subtitle = "Local Room storage is primary. Optionally sign in with Google to back up streaks, Vault & schedules.",
+        footer = {
+            if (state.cloudUid == null) {
+                if (isSigningIn) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.matteBlack,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("google_sign_in_button")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = colors.onMatteBlack,
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
+                } else {
+                    AccessPrimaryPillButton(
+                        text = "Sign in with Google",
+                        onClick = {
+                            isSigningIn = true
+                            authError = null
+                            GoogleAuthManager.signInWithGoogleInteractive(
+                                context = context,
+                                scope = scope,
+                                onSuccess = {
+                                    isSigningIn = false
+                                    AccessHapticEngine.vaultDeposit()
+                                    onSignedIn()
+                                },
+                                onCancelled = {
+                                    isSigningIn = false
+                                },
+                                onError = { msg ->
+                                    isSigningIn = false
+                                    authError = msg
+                                    AccessHapticEngine.softError()
+                                }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "google_sign_in_button"
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.syncStatus is SyncStatus.Syncing) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.terracotta,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sync_now_button")
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = colors.onTerracotta,
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        }
+                    } else {
+                        AccessPrimaryPillButton(
+                            text = "Sync Now",
+                            icon = Icons.Rounded.CloudSync,
+                            containerColor = colors.terracotta,
+                            contentColor = colors.onTerracotta,
+                            playHaptic = false,
+                            onClick = onTriggerSync,
+                            modifier = Modifier.weight(1f),
+                            testTag = "sync_now_button"
+                        )
+                    }
 
+                    AccessSecondaryPillButton(
+                        text = "Sign Out",
+                        containerColor = colors.softSurface,
+                        contentColor = colors.espresso,
+                        playHaptic = false,
+                        onClick = {
+                            GoogleAuthManager.signOut(
+                                context = context,
+                                scope = scope,
+                                onComplete = onSignedOut
+                            )
+                        },
+                        modifier = Modifier.weight(0.7f),
+                        testTag = "sign_out_button"
+                    )
+                }
+            }
+        }
+    ) {
         // Primary Local Storage Status Card
         Row(
             modifier = Modifier
@@ -121,7 +212,6 @@ fun CloudSyncSheetContent(
             }
         }
 
-        // Optional Google Cloud Sync Section
         if (state.cloudUid == null) {
             if (authError != null) {
                 Text(
@@ -129,53 +219,6 @@ fun CloudSyncSheetContent(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.terracotta
                 )
-            }
-
-            Surface(
-                onClick = {
-                    isSigningIn = true
-                    authError = null
-                    GoogleAuthManager.signInWithGoogleInteractive(
-                        context = context,
-                        scope = scope,
-                        onSuccess = {
-                            isSigningIn = false
-                            onSignedIn()
-                        },
-                        onCancelled = {
-                            isSigningIn = false
-                        },
-                        onError = { msg ->
-                            isSigningIn = false
-                            authError = msg
-                        }
-                    )
-                },
-                enabled = !isSigningIn,
-                shape = RoundedCornerShape(999.dp),
-                color = colors.matteBlack,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("google_sign_in_button")
-            ) {
-                Box(
-                    modifier = Modifier.padding(vertical = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isSigningIn) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = colors.onMatteBlack,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Text(
-                            text = "Sign in with Google",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.onMatteBlack
-                        )
-                    }
-                }
             }
         } else {
             Row(
@@ -221,74 +264,6 @@ fun CloudSyncSheetContent(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.terracotta
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    onClick = onTriggerSync,
-                    enabled = state.syncStatus !is SyncStatus.Syncing,
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.terracotta,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("sync_now_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(vertical = 15.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (state.syncStatus is SyncStatus.Syncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = colors.onTerracotta,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudSync,
-                                contentDescription = "Sync now",
-                                tint = colors.onTerracotta,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(
-                                text = "Sync Now",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.onTerracotta
-                            )
-                        }
-                    }
-                }
-
-                Surface(
-                    onClick = {
-                        GoogleAuthManager.signOut(
-                            context = context,
-                            scope = scope,
-                            onComplete = onSignedOut
-                        )
-                    },
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.softSurface,
-                    modifier = Modifier
-                        .weight(0.7f)
-                        .testTag("sign_out_button")
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 15.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Sign Out",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.espresso
-                        )
-                    }
-                }
             }
         }
     }

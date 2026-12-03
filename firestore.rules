@@ -38,7 +38,7 @@ service cloud.firestore {
 
     function isValidUserWellbeingProfile(data, userId) {
       return data.userId is string && data.userId == userId &&
-             data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 10 && data.dailyLimitMinutes <= 480 &&
+             data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 0 && data.dailyLimitMinutes <= 480 &&
              data.vaultBalanceMinutes is int && data.vaultBalanceMinutes >= 0 && data.vaultBalanceMinutes <= 100000 &&
              data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 10000 &&
              data.longestStreak is int && data.longestStreak >= 0 && data.longestStreak <= 10000 &&
@@ -70,7 +70,7 @@ service cloud.firestore {
              data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 60 &&
              isValidCategory(data.category) &&
              data.startEpochMs is int && data.startEpochMs >= 0 &&
-             data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 480 &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 480 &&
              data.source is string && (data.source == 'DAILY_ALLOWANCE' || data.source == 'TIME_VAULT') &&
              data.status is string && (data.status == 'UPCOMING' || data.status == 'ACTIVE' || data.status == 'COMPLETED' || data.status == 'ENDED_EARLY') &&
              data.bankedMinutes is int && data.bankedMinutes >= 0 && data.bankedMinutes <= 480 &&
@@ -81,7 +81,7 @@ service cloud.firestore {
     function isValidCloudDailyRecord(data, userId) {
       return data.userId is string && data.userId == userId &&
              data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
-             data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 10 && data.dailyLimitMinutes <= 480 &&
+             data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 0 && data.dailyLimitMinutes <= 480 &&
              data.scrolledMinutes is int && data.scrolledMinutes >= 0 && data.scrolledMinutes <= 1440 &&
              data.reclaimedMinutes is int && data.reclaimedMinutes >= 0 && data.reclaimedMinutes <= 1440 &&
              data.shortFormBlocked is int && data.shortFormBlocked >= 0 && data.shortFormBlocked <= 100000 &&
@@ -98,8 +98,12 @@ service cloud.firestore {
              data.entryType is string && (
                data.entryType == 'DEPOSIT_DAILY_SAVINGS' ||
                data.entryType == 'DEPOSIT_EARLY_END' ||
+               data.entryType == 'DEPOSIT_REWARD' ||
+               data.entryType == 'DEPOSIT_STRICT_DAY' ||
                data.entryType == 'WITHDRAW_SCHEDULE' ||
-               data.entryType == 'REDEEM_STREAK_FREEZE'
+               data.entryType == 'WITHDRAW_IMPULSE_2X' ||
+               data.entryType == 'REDEEM_STREAK_FREEZE' ||
+               data.entryType == 'EXPIRED_SAVINGS'
              ) &&
              data.deltaMinutes is int && data.deltaMinutes >= -480 && data.deltaMinutes <= 480 &&
              data.note is string && data.note.size() >= 1 && data.note.size() <= 200 &&

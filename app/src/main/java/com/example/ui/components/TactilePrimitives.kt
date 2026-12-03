@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -10,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -63,10 +66,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +79,7 @@ import com.example.R
 import com.example.data.local.DailyWellbeingEntity
 import com.example.data.local.MonitoredAppRuleEntity
 import com.example.data.local.PlatformCategory
+import com.example.service.AccessHapticEngine
 import com.example.service.AccessSoundEngine
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
@@ -104,15 +107,19 @@ fun SettingsGearButton(
     modifier: Modifier = Modifier
 ) {
     val colors = AccessTokens.colors
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = {
             AccessSoundEngine.playDialTick(0.6f)
+            AccessHapticEngine.tabSelect()
             onClick()
         },
+        interactionSource = interactionSource,
         shape = CircleShape,
         color = colors.card,
         modifier = modifier
             .size(48.dp)
+            .tactilePressScale(interactionSource, pressedScale = 0.93f)
             .testTag("open_settings_button")
     ) {
         Box(
@@ -271,8 +278,7 @@ fun CurvedDateScroller(
 }
 
 /**
- * Inline pill switcher (`Short-Form` | `Feeds`) snapping active filter to high-contrast pill
- * (matte black `#020202` in light mode, bone-white `#F3EFEA` with `#12100E` text in dark mode).
+ * Inline pill switcher (`Short-Form` | `Feeds`) snapping active filter with spring capsule glide.
  */
 @Composable
 fun InlineCategoryPillSwitcher(
@@ -280,41 +286,14 @@ fun InlineCategoryPillSwitcher(
     onSelect: (PlatformCategory) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = AccessTokens.colors
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(colors.card)
-            .padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        PlatformCategory.entries.forEach { category ->
-            val active = category == selected
-            val bg by animateColorAsState(
-                targetValue = if (active) colors.matteBlack else Color.Transparent,
-                label = "pill_bg"
-            )
-            val fg by animateColorAsState(
-                targetValue = if (active) colors.onMatteBlack else colors.taupe,
-                label = "pill_fg"
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(bg)
-                    .clickable { onSelect(category) }
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-                    .testTag("category_pill_${category.name.lowercase()}"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = category.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = fg
-                )
-            }
-        }
-    }
+    val entries = PlatformCategory.entries
+    AccessSegmentedControl(
+        items = entries.map { it.label },
+        selectedIndex = entries.indexOf(selected).coerceAtLeast(0),
+        onSelect = { idx -> onSelect(entries[idx]) },
+        testTagForIndex = { idx -> "category_pill_${entries[idx].name.lowercase()}" },
+        modifier = modifier.width(236.dp)
+    )
 }
 
 /**
@@ -495,7 +474,6 @@ fun CurvedRadialDialOverlay(
     modifier: Modifier = Modifier
 ) {
     val colors = AccessTokens.colors
-    val haptics = LocalHapticFeedback.current
 
     val initialProgress = ((initialMinutes.coerceIn(15, 240) - 15).toFloat() / 225f).coerceIn(0f, 1f)
     var progress by remember { mutableFloatStateOf(initialProgress) }
@@ -511,7 +489,7 @@ fun CurvedRadialDialOverlay(
         if (nextSnap != lastTickMinutes.intValue) {
             lastTickMinutes.intValue = nextSnap
             AccessSoundEngine.playDialTick(progress)
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            AccessHapticEngine.dialDetent(progress)
         }
     }
 
@@ -695,8 +673,9 @@ fun CurvedRadialDialOverlay(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     listOf(
                         "15m" to 0.0f,
@@ -706,35 +685,50 @@ fun CurvedRadialDialOverlay(
                         "4h Deep" to 1.0f
                     ).forEach { (label, snap) ->
                         val active = kotlin.math.abs(progress - snap) < 0.09f
-                        Text(
-                            text = label,
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = if (active) WarmAlabaster else WarmAlabaster.copy(alpha = 0.55f),
+                        Box(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable { updateProgress(snap) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("dial_preset_${label.lowercase().replace(" ", "_")}")
-                        )
+                                .clickable {
+                                    AccessHapticEngine.dialDetent(snap)
+                                    updateProgress(snap)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 12.dp)
+                                .testTag("dial_preset_${label.lowercase().replace(" ", "_")}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = AccessMonoStyles.TelemetrySmall,
+                                color = if (active) WarmAlabaster else WarmAlabaster.copy(alpha = 0.58f)
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             // Floating circular alabaster action buttons (`<` and `✓`)
+            val cancelInteraction = remember { MutableInteractionSource() }
+            val confirmInteraction = remember { MutableInteractionSource() }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    onClick = onDismiss,
+                    onClick = {
+                        AccessHapticEngine.tapLight()
+                        onDismiss()
+                    },
+                    interactionSource = cancelInteraction,
                     shape = CircleShape,
                     color = dialActionBg,
                     shadowElevation = 6.dp,
                     modifier = Modifier
                         .size(58.dp)
+                        .tactilePressScale(cancelInteraction, pressedScale = 0.92f)
                         .testTag("radial_dial_cancel")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -753,12 +747,17 @@ fun CurvedRadialDialOverlay(
                 )
 
                 Surface(
-                    onClick = { onConfirm(snappedMinutes) },
+                    onClick = {
+                        AccessHapticEngine.lockEngaged()
+                        onConfirm(snappedMinutes)
+                    },
+                    interactionSource = confirmInteraction,
                     shape = CircleShape,
                     color = dialActionBg,
                     shadowElevation = 6.dp,
                     modifier = Modifier
                         .size(58.dp)
+                        .tactilePressScale(confirmInteraction, pressedScale = 0.92f)
                         .testTag("radial_dial_confirm")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -916,9 +915,8 @@ private data class HeatmapDayCol(
 )
 
 /**
- * Floating centered pill navigation (`999dp` radius) anchored over canvas bottom,
- * respecting system navigation bar insets, active destination highlighted inside a solid terracotta circle
- * (with subtle top-edge `#2A2522` light catch and ember ambient glow in Dark Mode).
+ * Floating centered 5-tab pill navigation (`999dp` radius) anchored over canvas bottom,
+ * featuring a spring-gliding terracotta active circle, subtle icon lift, and watch-tick haptics.
  */
 @Composable
 fun FloatingPillNavBar(
@@ -928,6 +926,19 @@ fun FloatingPillNavBar(
     modifier: Modifier = Modifier
 ) {
     val colors = AccessTokens.colors
+    val destinations = AccessDestination.entries
+    val selectedIndex = destinations.indexOf(current).coerceAtLeast(0)
+    val itemSize = 50.dp
+    val itemSpacing = 6.dp
+    val indicatorOffset by animateDpAsState(
+        targetValue = (itemSize + itemSpacing) * selectedIndex,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "floating_nav_indicator"
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -956,55 +967,80 @@ fun FloatingPillNavBar(
                     }
                 }
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AccessDestination.entries.forEach { dest ->
-                    val selected = dest == current
-                    val circleColor by animateColorAsState(
-                        targetValue = if (selected) colors.terracotta else Color.Transparent,
-                        label = "nav_circle"
-                    )
-                    val iconTint by animateColorAsState(
-                        targetValue = if (selected) colors.onTerracotta else colors.taupe,
-                        label = "nav_icon"
-                    )
-                    val icon = when (dest) {
-                        AccessDestination.TODAY -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
-                        AccessDestination.SHIELD -> if (selected) Icons.Rounded.Shield else Icons.Outlined.Shield
-                        AccessDestination.NEURAL -> if (selected) Icons.Rounded.Psychology else Icons.Outlined.Psychology
-                        AccessDestination.VAULT -> if (selected) Icons.Rounded.AccessTimeFilled else Icons.Outlined.AccessTime
-                        AccessDestination.INSIGHTS -> if (selected) Icons.Rounded.BarChart else Icons.Outlined.BarChart
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(circleColor)
-                            .clickable {
-                                AccessSoundEngine.playDialTick(0.55f)
-                                onSelect(dest)
-                            }
-                            .testTag("nav_tab_${dest.route}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = dest.label,
-                            tint = iconTint,
-                            modifier = Modifier.size(23.dp)
+            Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
+                // Spring-gliding solid terracotta active orb
+                Box(
+                    modifier = Modifier
+                        .offset(x = indicatorOffset)
+                        .size(itemSize)
+                        .clip(CircleShape)
+                        .background(colors.terracotta)
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    destinations.forEach { dest ->
+                        val selected = dest == current
+                        val iconTint by animateColorAsState(
+                            targetValue = if (selected) colors.onTerracotta else colors.taupe,
+                            label = "nav_icon_tint"
                         )
-                        if (dest == AccessDestination.INSIGHTS && unclaimedRewardCount > 0 && !selected) {
-                            Box(
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.07f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "nav_icon_scale"
+                        )
+                        val icon = when (dest) {
+                            AccessDestination.TODAY -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
+                            AccessDestination.SHIELD -> if (selected) Icons.Rounded.Shield else Icons.Outlined.Shield
+                            AccessDestination.NEURAL -> if (selected) Icons.Rounded.Psychology else Icons.Outlined.Psychology
+                            AccessDestination.VAULT -> if (selected) Icons.Rounded.AccessTimeFilled else Icons.Outlined.AccessTime
+                            AccessDestination.INSIGHTS -> if (selected) Icons.Rounded.BarChart else Icons.Outlined.BarChart
+                        }
+                        val interactionSource = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(itemSize)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null
+                                ) {
+                                    if (!selected) {
+                                        AccessSoundEngine.playDialTick(0.55f)
+                                        AccessHapticEngine.tabSelect()
+                                        onSelect(dest)
+                                    }
+                                }
+                                .testTag("nav_tab_${dest.route}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = dest.label,
+                                tint = iconTint,
                                 modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 9.dp, end = 9.dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.terracotta)
+                                    .size(23.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
                             )
+                            if (dest == AccessDestination.INSIGHTS && unclaimedRewardCount > 0 && !selected) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 9.dp, end = 9.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.terracotta)
+                                )
+                            }
                         }
                     }
                 }

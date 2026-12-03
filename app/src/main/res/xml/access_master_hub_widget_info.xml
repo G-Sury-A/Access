@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configure="com.example.widget.AccessWidgetConfigActivity"
+    android:description="@string/widget_master_description"
+    android:initialLayout="@layout/widget_preview_master_hub"
+    android:maxResizeWidth="@dimen/widget_master_max_resize_width"
+    android:maxResizeHeight="@dimen/widget_master_max_resize_height"
+    android:minWidth="@dimen/widget_master_min_width"
+    android:minHeight="@dimen/widget_master_min_height"
+    android:minResizeWidth="@dimen/widget_master_min_resize_width"
+    android:minResizeHeight="@dimen/widget_master_min_resize_height"
+    android:previewLayout="@layout/widget_preview_master_hub"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="4"
+    android:targetCellHeight="3"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen|keyguard"
+    android:widgetFeatures="reconfigurable|configuration_optional" />

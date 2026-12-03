@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -46,6 +47,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.service.AccessHapticEngine
 import com.example.ui.components.FloatingPillNavBar
 import com.example.ui.screens.CloudSyncSheetContent
 import com.example.ui.screens.InsightsRewardsScreen
@@ -62,14 +64,31 @@ import com.example.ui.theme.MatteStoneCanvas
 import com.example.ui.theme.SmokedBasaltCanvas
 import com.example.viewmodel.AccessDestination
 import com.example.viewmodel.AccessViewModel
+import com.example.widget.AccessWidgetDeepLinks
+import com.example.widget.WidgetSyncCoordinator
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+    private val pendingWidgetTabState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingWidgetTabState.value = intent?.getStringExtra(AccessWidgetDeepLinks.EXTRA_TARGET_TAB)
         setContent {
-            AccessRootHost(activity = this)
+            AccessRootHost(
+                activity = this,
+                pendingWidgetTab = pendingWidgetTabState.value,
+                onConsumeWidgetTab = { pendingWidgetTabState.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(AccessWidgetDeepLinks.EXTRA_TARGET_TAB)?.let { target ->
+            pendingWidgetTabState.value = target
         }
     }
 }
@@ -78,6 +97,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AccessRootHost(
     activity: ComponentActivity,
+    pendingWidgetTab: String? = null,
+    onConsumeWidgetTab: () -> Unit = {},
     viewModel: AccessViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -104,14 +125,20 @@ fun AccessRootHost(
     }
 
     AccessTheme(themeMode = state.prefs.themeMode) {
-        AccessRootApp(viewModel = viewModel)
+        AccessRootApp(
+            viewModel = viewModel,
+            pendingWidgetTab = pendingWidgetTab,
+            onConsumeWidgetTab = onConsumeWidgetTab
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccessRootApp(
-    viewModel: AccessViewModel
+    viewModel: AccessViewModel,
+    pendingWidgetTab: String? = null,
+    onConsumeWidgetTab: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -121,12 +148,24 @@ fun AccessRootApp(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showSyncSheet by remember { mutableStateOf(false) }
 
+    // Honor home-screen widget deep links (Today / Shield / Neural / Vault)
+    LaunchedEffect(pendingWidgetTab) {
+        if (!pendingWidgetTab.isNullOrBlank()) {
+            AccessDestination.entries.firstOrNull { it.route == pendingWidgetTab }?.let { target ->
+                showSettings = false
+                currentDestination = target
+            }
+            onConsumeWidgetTab()
+        }
+    }
+
     // Request notification permission cleanly on API 33+ for calm shield intervention alerts
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = {}
     )
     LaunchedEffect(Unit) {
+        WidgetSyncCoordinator.publishGeneratedPreviewsIfSupported(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -138,9 +177,18 @@ fun AccessRootApp(
         }
     }
 
+    // Pause ViewModel background tick when app is backgrounded to preserve battery
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.setAppForeground(true)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.setAppForeground(false)
+    }
+
     // Refresh real UsageStats, Calendar & Accessibility Service state whenever returning from System Settings
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshSystemPermissions(context)
+        WidgetSyncCoordinator.refreshAllWidgets(context)
     }
 
     // Auto-dismiss calm status banner after 3.2 seconds
@@ -153,6 +201,7 @@ fun AccessRootApp(
 
     // Predictive back handling: close Settings first, otherwise return to Today tab
     BackHandler(enabled = !showSettings && currentDestination != AccessDestination.TODAY) {
+        AccessHapticEngine.tabSelect()
         currentDestination = AccessDestination.TODAY
     }
 
@@ -168,8 +217,11 @@ fun AccessRootApp(
                 },
                 onToggleAutoFreeze = viewModel::toggleAutoFreeze,
                 onToggleSoundEffects = viewModel::toggleSoundEffects,
+                onToggleHaptics = viewModel::toggleHaptics,
                 onSetNeuralAutoGuardPaused = viewModel::setNeuralAutoGuardPaused,
                 onResetNeuralModel = viewModel::resetNeuralModel,
+                onPauseShieldForPayment = { viewModel.pauseShieldForPayment(context) },
+                onPinWidget = { kind -> viewModel.requestPinWidget(context, kind) },
                 onCalendarPermissionResult = { granted ->
                     viewModel.onCalendarPermissionResult(context, granted)
                 },
@@ -238,7 +290,7 @@ fun AccessRootApp(
                 }
             }
 
-            // Floating centered pill navigation bar (4 tabs kept clean)
+            // Floating centered 5-tab pill navigation bar
             FloatingPillNavBar(
                 current = currentDestination,
                 onSelect = { currentDestination = it },

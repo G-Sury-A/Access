@@ -25,10 +25,14 @@ import com.example.domain.NeuralRepository
 import com.example.domain.ScheduleCreationResult
 import com.example.neural.LiveDeviceContext
 import com.example.neural.NeuralUiState
+import com.example.service.AccessHapticEngine
 import com.example.service.AccessSoundEngine
 import com.example.service.CalendarScheduleBridge
+import com.example.service.ScrollShieldAccessibilityService
 import com.example.service.UsageStatsTracker
 import com.example.ui.theme.AccessThemeMode
+import com.example.widget.AccessWidgetKind
+import com.example.widget.WidgetSyncCoordinator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -38,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -413,9 +418,15 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     private val usageAccessEnabled = MutableStateFlow(false)
     private val calendarPermissionGranted = MutableStateFlow(false)
     private val nowClockMs = MutableStateFlow(System.currentTimeMillis())
+    private val isAppInForeground = MutableStateFlow(true)
     private val currentAuthUser = MutableStateFlow<FirebaseUser?>(Firebase.auth.currentUser)
     private val syncStatus = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     private val feedbackMessage = MutableStateFlow<String?>(null)
+
+    @Volatile
+    private var cachedStripDateKey: String = ""
+    @Volatile
+    private var cachedDateStrip: List<DayStripItem> = emptyList()
 
     private val authListener = FirebaseAuth.AuthStateListener { auth ->
         currentAuthUser.value = auth.currentUser
@@ -454,6 +465,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         repository.prefsFlow
     ) { dateKey, category, perms, prefs ->
         AccessSoundEngine.enabled = prefs.soundEffectsEnabled
+        AccessHapticEngine.enabled = prefs.hapticsEnabled
         SelectionBundle(
             dateKey = dateKey,
             category = category,
@@ -577,6 +589,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     init {
+        AccessHapticEngine.init(application.applicationContext)
         Firebase.auth.addAuthStateListener(authListener)
         viewModelScope.launch {
             repository.ensureInitialized()
@@ -586,10 +599,17 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             refreshSystemPermissions(getApplication())
         }
         viewModelScope.launch {
-            var tickCount = 0
+            var lastExpiryCheckMs = 0L
+            var lastNeuralMaintenanceMs = 0L
             while (isActive) {
-                delay(1_000L)
-                tickCount++
+                if (!isAppInForeground.value) {
+                    isAppInForeground.first { it }
+                }
+                val preSnapshot = uiState.value
+                val needsSecondTick = preSnapshot.isFocusLockdownActive || preSnapshot.isStrictDayToday
+                delay(if (needsSecondTick) 1_000L else 15_000L)
+                if (!isAppInForeground.value) continue
+
                 val now = System.currentTimeMillis()
                 nowClockMs.value = now
                 val snapshot = uiState.value
@@ -610,6 +630,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                         } else {
                             ""
                         }
+                        WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                         feedbackMessage.value =
                             "${completion.durationMinutes}m Focus Lockdown complete (+${completion.pointsEarned} pts$bonusText)"
                     }
@@ -633,22 +654,59 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                     val refunded = repository.settleExpiredWindows()
                     if (refunded > 0) {
                         AccessSoundEngine.playVaultDeposit()
+                        WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                         feedbackMessage.value = "Scroll window finished • +${refunded}m unused saved (7d)"
                     }
                 }
 
-                if (tickCount % 30 == 0) {
+                if (now - lastExpiryCheckMs >= 30_000L) {
+                    lastExpiryCheckMs = now
                     val expired = repository.purgeExpiredVaultLots(now)
                     if (expired > 0) {
+                        WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                         feedbackMessage.value = "${expired}m of saved Vault time expired after 7 days"
                     }
                 }
 
-                if (tickCount % 60 == 0) {
+                if (now - lastNeuralMaintenanceMs >= 60_000L) {
+                    lastNeuralMaintenanceMs = now
+                    neuralRepository.maybeRecordCleanActiveHour(
+                        strictModeActive = snapshot.userState.strictModeEnabled || snapshot.isStrictDayToday
+                    )
                     neuralRepository.runPeriodicMaintenanceIfDue()
                     refreshNeuralAnalytics()
                 }
             }
+        }
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        isAppInForeground.value = inForeground
+        if (inForeground) {
+            nowClockMs.value = System.currentTimeMillis()
+        }
+    }
+
+    fun pauseShieldForPayment(context: Context) {
+        ScrollShieldAccessibilityService.requestPaymentPause(context)
+        AccessSoundEngine.playShieldSnap(locked = false)
+        AccessHapticEngine.toggleSnap(engaged = false)
+        feedbackMessage.value = "Scroll Shield paused for payment • tap notification to resume"
+        viewModelScope.launch {
+            delay(350L)
+            accessibilityEnabled.value = UsageStatsTracker.isAccessibilityServiceEnabled(context)
+            WidgetSyncCoordinator.refreshAllWidgets(context)
+        }
+    }
+
+    fun requestPinWidget(context: Context, kind: AccessWidgetKind) {
+        AccessSoundEngine.playDialTick(0.75f)
+        AccessHapticEngine.tapLight()
+        val pinned = WidgetSyncCoordinator.requestPinWidget(context, kind)
+        feedbackMessage.value = if (pinned) {
+            "Adding ${kind.title} to your home screen…"
+        } else {
+            "Long-press your home screen → Widgets → Access to add ${kind.title}"
         }
     }
 
@@ -697,8 +755,11 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             runNeuralBootstrapIfNeeded()
+            val strictNow = uiState.value.userState.strictModeEnabled || uiState.value.isStrictDayToday
+            neuralRepository.maybeRecordCleanActiveHour(strictNow)
             neuralRepository.runPeriodicMaintenanceIfDue()
             refreshNeuralAnalytics()
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
 
@@ -728,21 +789,25 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 showEmptyFeedback -> feedbackMessage.value = "Calendar synced (#AccessScroll & #AccessStrict)"
             }
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
 
     fun selectDate(dateKey: String) {
         AccessSoundEngine.playDialTick(0.45f)
+        AccessHapticEngine.tabSelect()
         selectedDateKey.value = dateKey
     }
 
     fun selectCategory(category: PlatformCategory) {
         AccessSoundEngine.playDialTick(0.6f)
+        AccessHapticEngine.tabSelect()
         selectedCategory.value = category
     }
 
     fun setThemeMode(mode: AccessThemeMode) {
         AccessSoundEngine.playDialTick(0.7f)
+        AccessHapticEngine.tabSelect()
         viewModelScope.launch {
             repository.setThemeMode(mode)
         }
@@ -750,6 +815,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateDailyLimitMinutes(minutes: Int) {
         AccessSoundEngine.playDialTick(0.55f)
+        AccessHapticEngine.tapLight()
         viewModelScope.launch {
             repository.updateDailyLimitMinutes(minutes)
             feedbackMessage.value = "Daily allowance set to ${formatDurationCompact(minutes)}"
@@ -759,32 +825,42 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleGlobalStrictMode() {
         val nextLocked = !uiState.value.userState.strictModeEnabled
         AccessSoundEngine.playShieldSnap(locked = nextLocked)
+        AccessHapticEngine.toggleSnap(engaged = nextLocked)
         viewModelScope.launch {
             repository.toggleGlobalStrictMode()
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
 
     fun togglePlatformShield(packageName: String) {
         val current = uiState.value.appRules.firstOrNull { it.packageName == packageName }
-        AccessSoundEngine.playShieldSnap(locked = !(current?.shieldEnabled ?: false))
+        val nextEnabled = !(current?.shieldEnabled ?: false)
+        AccessSoundEngine.playShieldSnap(locked = nextEnabled)
+        AccessHapticEngine.toggleSnap(engaged = nextEnabled)
         viewModelScope.launch {
             repository.togglePlatformShield(packageName)
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
 
     fun togglePlatformStrictLockdown(packageName: String) {
         val current = uiState.value.appRules.firstOrNull { it.packageName == packageName }
-        AccessSoundEngine.playShieldSnap(locked = !(current?.strictLockdown ?: false))
+        val nextLocked = !(current?.strictLockdown ?: false)
+        AccessSoundEngine.playShieldSnap(locked = nextLocked)
+        if (nextLocked) AccessHapticEngine.lockEngaged() else AccessHapticEngine.toggleSnap(engaged = false)
         viewModelScope.launch {
             repository.togglePlatformStrictLockdown(packageName)
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
 
     fun startFocusLockdownFromDial(durationMinutes: Int) {
         AccessSoundEngine.playLockdownEngaged()
+        AccessHapticEngine.lockEngaged()
         viewModelScope.launch {
             repository.startFocusLockdown(durationMinutes)
             nowClockMs.value = System.currentTimeMillis()
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             val label = formatDurationCompact(durationMinutes)
             val bonusHint = if (durationMinutes >= 60) " • +15m permanent Vault on completion" else ""
             feedbackMessage.value = "Focus Lockdown engaged for $label$bonusHint"
@@ -793,16 +869,20 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cancelFocusLockdownEarly() {
         AccessSoundEngine.playShieldSnap(locked = false)
+        AccessHapticEngine.toggleSnap(engaged = false)
         viewModelScope.launch {
             repository.cancelFocusLockdownEarly()
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             feedbackMessage.value = "Focus Lockdown ended early"
         }
     }
 
     fun testShieldInterception(packageName: String, displayName: String) {
         AccessSoundEngine.playShieldSnap(locked = true)
+        AccessHapticEngine.toggleSnap(engaged = true)
         viewModelScope.launch {
             repository.recordShieldInterception(packageName)
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             feedbackMessage.value = "Shield paused $displayName • +4m reclaimed • +10 pts"
         }
     }
@@ -817,6 +897,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val res = repository.borrowImpulseMinutes(targetPackage, targetName, grantedMinutes)
             res.onSuccess {
                 AccessSoundEngine.playVaultDeposit()
+                AccessHapticEngine.softError()
                 nowClockMs.value = System.currentTimeMillis()
                 neuralRepository.recordBackgroundVisit(
                     packageName = targetPackage,
@@ -827,11 +908,13 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                     wasImpulseBorrow = true
                 )
                 refreshNeuralAnalytics()
+                WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                 val cost = grantedMinutes * AccessRepository.IMPULSE_INTEREST_MULTIPLIER
                 feedbackMessage.value =
                     "Borrowed ${grantedMinutes}m on $targetName (-${cost}m Vault @ 2× interest)"
                 onDone(true, null)
             }.onFailure { err ->
+                AccessHapticEngine.softError()
                 val msg = err.message ?: "Unable to borrow from Time Vault"
                 feedbackMessage.value = msg
                 onDone(false, msg)
@@ -857,11 +940,14 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             )
             res.onSuccess { period ->
                 AccessSoundEngine.playLockdownEngaged()
+                AccessHapticEngine.lockEngaged()
+                WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                 val days = AccessRepository.daysBetweenInclusive(period.startDateKey, period.endDateKey)
                 val calNote = if (period.calendarEventId > 0L) " & added to Calendar" else ""
                 feedbackMessage.value =
                     "Lock-In scheduled: $days Strict Day(s) (+${days * AccessRepository.STRICT_DAY_VAULT_REWARD_MINS}m reward)$calNote"
             }.onFailure { err ->
+                AccessHapticEngine.softError()
                 feedbackMessage.value = err.message ?: "Unable to create Strict Lock-In period"
             }
             onResult(res)
@@ -870,8 +956,10 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteStrictPeriod(periodId: String) {
         AccessSoundEngine.playShieldSnap(locked = false)
+        AccessHapticEngine.tapLight()
         viewModelScope.launch {
             repository.deleteStrictPeriod(periodId)
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             feedbackMessage.value = "Strict Lock-In period removed"
         }
     }
@@ -881,9 +969,12 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val result = repository.claimAchievement(achievement)
             result.onSuccess { claimed ->
                 AccessSoundEngine.playAchievementClaim()
+                AccessHapticEngine.rewardClaim()
+                WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                 feedbackMessage.value =
                     "${claimed.title} claimed! +${claimed.vaultRewardMinutes}m permanent Vault & +${claimed.focusPointsReward} pts"
             }.onFailure { err ->
+                AccessHapticEngine.softError()
                 feedbackMessage.value = err.message ?: "Unable to claim achievement yet"
             }
         }
@@ -916,7 +1007,9 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             when (result) {
                 is ScheduleCreationResult.Success -> {
                     AccessSoundEngine.playVaultDeposit()
+                    AccessHapticEngine.vaultDeposit()
                     nowClockMs.value = System.currentTimeMillis()
+                    WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                     val calSuffix = if (result.syncedToCalendar) " & added to Calendar" else ""
                     val durLabel = formatDurationCompact(result.schedule.durationMinutes)
                     feedbackMessage.value = when {
@@ -931,6 +1024,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 is ScheduleCreationResult.Error -> {
+                    AccessHapticEngine.softError()
                     feedbackMessage.value = result.message
                 }
             }
@@ -943,10 +1037,13 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val result = repository.startVaultWindowNow(scheduleId)
             result.onSuccess { sched ->
                 AccessSoundEngine.playVaultDeposit()
+                AccessHapticEngine.vaultDeposit()
                 nowClockMs.value = System.currentTimeMillis()
+                WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                 feedbackMessage.value =
                     "${sched.targetName} Vault window open now (${formatDurationCompact(sched.durationMinutes)})"
             }.onFailure { err ->
+                AccessHapticEngine.softError()
                 feedbackMessage.value = err.message ?: "Unable to start window right now"
             }
         }
@@ -957,6 +1054,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val saved = repository.endWindowEarlyAndBank(scheduleId)
             if (saved > 0) {
                 AccessSoundEngine.playVaultDeposit()
+                AccessHapticEngine.vaultDeposit()
                 neuralRepository.recordCalmMilestone(
                     label = "Banked Unused Window",
                     durationSeconds = saved * 60,
@@ -966,8 +1064,10 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                 feedbackMessage.value = "+${saved}m unused Reels/Shorts banked (7d life)"
             } else {
                 AccessSoundEngine.playShieldSnap(locked = false)
+                AccessHapticEngine.tapLight()
                 feedbackMessage.value = "Scroll window settled"
             }
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
 
@@ -976,11 +1076,14 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val refunded = repository.deleteSchedule(scheduleId)
             if (refunded > 0) {
                 AccessSoundEngine.playVaultDeposit()
+                AccessHapticEngine.vaultDeposit()
                 feedbackMessage.value = "Vault window cancelled • +${refunded}m refunded"
             } else {
                 AccessSoundEngine.playShieldSnap(locked = false)
+                AccessHapticEngine.tapLight()
                 feedbackMessage.value = "Schedule removed"
             }
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
 
@@ -989,8 +1092,11 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val result = repository.bankTodaysUnusedAllowance()
             result.onSuccess { saved ->
                 AccessSoundEngine.playVaultDeposit()
+                AccessHapticEngine.vaultDeposit()
+                WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                 feedbackMessage.value = "+${saved}m banked to Time Vault (7d life) • Streak extended"
             }.onFailure { err ->
+                AccessHapticEngine.softError()
                 feedbackMessage.value = err.message ?: "Unable to bank allowance right now"
             }
         }
@@ -1001,8 +1107,11 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val result = repository.redeemStreakFreeze()
             result.onSuccess { (ptsCost, vaultCost) ->
                 AccessSoundEngine.playFreezeForged()
+                AccessHapticEngine.rewardClaim()
+                WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                 feedbackMessage.value = "Forged 1 Streak Freeze (-$ptsCost pts, -${vaultCost}m Vault)"
             }.onFailure { err ->
+                AccessHapticEngine.softError()
                 feedbackMessage.value = err.message ?: "Cannot forge Streak Freeze"
             }
         }
@@ -1010,6 +1119,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleAutoFreeze(enabled: Boolean) {
         AccessSoundEngine.playDialTick(if (enabled) 0.8f else 0.25f)
+        AccessHapticEngine.toggleSnap(engaged = enabled)
         viewModelScope.launch {
             repository.setAutoFreezeEnabled(enabled)
         }
@@ -1017,9 +1127,18 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleSoundEffects(enabled: Boolean) {
         AccessSoundEngine.enabled = enabled
+        AccessHapticEngine.toggleSnap(engaged = enabled)
         if (enabled) AccessSoundEngine.playVaultDeposit()
         viewModelScope.launch {
             repository.setSoundEffectsEnabled(enabled)
+        }
+    }
+
+    fun toggleHaptics(enabled: Boolean) {
+        AccessHapticEngine.enabled = enabled
+        if (enabled) AccessHapticEngine.rewardClaim()
+        viewModelScope.launch {
+            repository.setHapticsEnabled(enabled)
         }
     }
 
@@ -1030,8 +1149,11 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             result.onSuccess { ts ->
                 syncStatus.value = SyncStatus.Synced(ts)
                 AccessSoundEngine.playVaultDeposit()
+                AccessHapticEngine.vaultDeposit()
+                WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                 feedbackMessage.value = "Cloud backup synced"
             }.onFailure { err ->
+                AccessHapticEngine.softError()
                 syncStatus.value = SyncStatus.Error(err.localizedMessage ?: "Cloud sync failed")
             }
         }
@@ -1045,6 +1167,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     fun onGoogleSignedOut() {
         currentAuthUser.value = null
         syncStatus.value = SyncStatus.Idle
+        AccessHapticEngine.tapLight()
         feedbackMessage.value = "Signed out — local Room storage remains active"
     }
 
@@ -1077,6 +1200,8 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             refreshNeuralAnalytics()
             neuralIsTraining.value = false
             AccessSoundEngine.playDialTick(0.8f)
+            AccessHapticEngine.vaultDeposit()
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             feedbackMessage.value = "Check-in saved • model calibrated automatically"
         }
     }
@@ -1085,6 +1210,8 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             neuralRepository.setAutoGuardPaused(paused)
             AccessSoundEngine.playShieldSnap(locked = !paused)
+            AccessHapticEngine.toggleSnap(engaged = !paused)
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             feedbackMessage.value = if (paused) {
                 "Neural Auto-Guard paused • passive learning continues"
             } else {
@@ -1100,6 +1227,8 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             refreshNeuralAnalytics()
             neuralIsBootstrapping.value = false
             AccessSoundEngine.playShieldSnap(locked = false)
+            AccessHapticEngine.toggleSnap(engaged = false)
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             feedbackMessage.value = "Neural model reset • self-learning restarted"
         }
     }
@@ -1110,6 +1239,8 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             neuralRepository.deleteEvent(eventId)
             refreshNeuralAnalytics()
             neuralIsTraining.value = false
+            AccessHapticEngine.tapLight()
+            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             feedbackMessage.value = "Signal removed • model recalibrated"
         }
     }
@@ -1136,10 +1267,14 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun buildFiveDayStrip(): List<DayStripItem> {
+        val todayKey = AccessRepository.dateKeyForOffset(0)
+        if (cachedStripDateKey == todayKey && cachedDateStrip.isNotEmpty()) {
+            return cachedDateStrip
+        }
         val dayFmt = SimpleDateFormat("EEE", Locale.US)
         val numFmt = SimpleDateFormat("d", Locale.US)
         val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        return (-2..2).map { offset ->
+        val built = (-2..2).map { offset ->
             val cal = Calendar.getInstance()
             cal.add(Calendar.DAY_OF_YEAR, offset)
             val date = cal.time
@@ -1150,6 +1285,9 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                 offsetFromToday = offset
             )
         }
+        cachedStripDateKey = todayKey
+        cachedDateStrip = built
+        return built
     }
 
     private fun formatDurationCompact(minutes: Int): String {

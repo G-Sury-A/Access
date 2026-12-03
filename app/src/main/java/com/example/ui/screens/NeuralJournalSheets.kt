@@ -1,22 +1,18 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -34,11 +30,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.local.NeuralOutcome
 import com.example.data.local.NeuralTrigger
 import com.example.neural.LiveDeviceContext
+import com.example.service.AccessHapticEngine
+import com.example.service.AccessSoundEngine
+import com.example.ui.components.AccessPrimaryPillButton
+import com.example.ui.components.AccessSelectChip
+import com.example.ui.components.AccessStickySheetShell
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
 import java.util.Locale
@@ -58,46 +59,8 @@ internal val NEURAL_PLATFORMS = listOf(
     NeuralPlatformOption("com.reddit.frontpage", "Reddit")
 )
 
-@Composable
-internal fun NeuralSelectPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    useAccentWhenSelected: Boolean = false
-) {
-    val colors = AccessTokens.colors
-    val containerColor = when {
-        selected && useAccentWhenSelected -> colors.terracotta
-        selected -> colors.matteBlack
-        else -> colors.softSurface
-    }
-    val contentColor = when {
-        selected && useAccentWhenSelected -> colors.onTerracotta
-        selected -> colors.onMatteBlack
-        else -> colors.espresso
-    }
-
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(containerColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = contentColor
-        )
-    }
-}
-
 /**
- * Lightweight optional 1-tap check-in sheet.
- * Automatically captures live zero-GPS behavioral context (charging, app-switch tempo, time)
- * without requiring manual place tags or location permissions.
+ * Lightweight optional 1-tap check-in sheet with sticky footer, 48dp chips, and escalating watch haptics.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -130,41 +93,48 @@ fun QuickCheckInSheet(
         containerColor = colors.card,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+        AccessStickySheetShell(
+            eyebrow = "OPTIONAL CHECK-IN",
+            title = "Quick Reflection",
+            footer = {
+                AccessPrimaryPillButton(
+                    text = "Save Check-In",
+                    containerColor = colors.terracotta,
+                    contentColor = colors.onTerracotta,
+                    playHaptic = false,
+                    onClick = {
+                        val isCalm = selectedOutcome == NeuralOutcome.CALM_CHECKIN
+                        val durSec = if (selectedOutcome == NeuralOutcome.SCROLLED) selectedDurationMin * 60 else 0
+                        onSave(
+                            if (isCalm) "" else selectedPlatform.packageName,
+                            if (isCalm) "Calm Check-In" else selectedPlatform.displayName,
+                            selectedTrigger,
+                            selectedOutcome,
+                            durSec,
+                            if (isCalm) 1 else intensity,
+                            note.trim()
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "neural_save_checkin_button"
+                )
+            }
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Auto-inferred context readout pill
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.lavender.copy(alpha = 0.14f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
                 Text(
-                    text = "OPTIONAL CHECK-IN",
+                    text = "AUTO CONTEXT: ${liveContext.contextState.label.uppercase(Locale.US)}",
                     style = AccessMonoStyles.TelemetrySmall,
-                    color = colors.taupe
+                    color = colors.lavender
                 )
-                Text(
-                    text = "Quick Reflection",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.espresso
-                )
-                // Auto-inferred context readout pill (zero manual place picking)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.lavender.copy(alpha = 0.14f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "AUTO CONTEXT: ${liveContext.contextState.label.uppercase(Locale.US)}",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.lavender
-                    )
-                }
             }
 
-            // Outcome selector (1-tap)
+            // Outcome selector (1-tap, 48dp chips)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("HOW ARE YOU FEELING?", style = AccessMonoStyles.TelemetrySmall, color = colors.taupe)
                 Row(
@@ -176,14 +146,13 @@ fun QuickCheckInSheet(
                         NeuralOutcome.RESISTED to "Resisted",
                         NeuralOutcome.SCROLLED to "Scrolled"
                     ).forEach { (out, label) ->
-                        NeuralSelectPill(
+                        AccessSelectChip(
                             label = label,
                             selected = selectedOutcome == out,
                             useAccentWhenSelected = out.isPositiveUrge,
                             onClick = { selectedOutcome = out },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("checkin_outcome_${out.name.lowercase()}")
+                            modifier = Modifier.weight(1f),
+                            testTag = "checkin_outcome_${out.name.lowercase()}"
                         )
                     }
                 }
@@ -198,13 +167,13 @@ fun QuickCheckInSheet(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    NeuralSelectPill(
+                    AccessSelectChip(
                         label = "None",
                         selected = selectedTrigger == NeuralTrigger.AUTO_SIGNAL,
                         onClick = { selectedTrigger = NeuralTrigger.AUTO_SIGNAL }
                     )
                     NeuralTrigger.entries.filter { it != NeuralTrigger.AUTO_SIGNAL }.forEach { trig ->
-                        NeuralSelectPill(
+                        AccessSelectChip(
                             label = trig.label,
                             selected = selectedTrigger == trig,
                             onClick = { selectedTrigger = trig }
@@ -223,7 +192,7 @@ fun QuickCheckInSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         NEURAL_PLATFORMS.forEach { p ->
-                            NeuralSelectPill(
+                            AccessSelectChip(
                                 label = p.displayName,
                                 selected = selectedPlatform == p,
                                 onClick = { selectedPlatform = p }
@@ -243,9 +212,10 @@ fun QuickCheckInSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(2, 5, 10, 15, 30, 60).forEach { mins ->
-                            NeuralSelectPill(
+                            AccessSelectChip(
                                 label = "${mins}m",
                                 selected = selectedDurationMin == mins,
+                                useAccentWhenSelected = true,
                                 onClick = { selectedDurationMin = mins }
                             )
                         }
@@ -258,15 +228,24 @@ fun QuickCheckInSheet(
                     Text("URGE STRENGTH", style = AccessMonoStyles.TelemetrySmall, color = colors.taupe)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         (1..5).forEach { level ->
                             val active = intensity == level
+                            val orbInteraction = remember { MutableInteractionSource() }
                             Surface(
-                                onClick = { intensity = level },
+                                onClick = {
+                                    intensity = level
+                                    val pos = level / 5f
+                                    AccessHapticEngine.dialDetent(pos)
+                                    AccessSoundEngine.playDialTick(pos)
+                                },
+                                interactionSource = orbInteraction,
                                 shape = CircleShape,
                                 color = if (active) colors.terracotta else colors.softSurface,
-                                modifier = Modifier.size(48.dp)
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .tactilePressScale(orbInteraction, pressedScale = 0.90f)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
@@ -296,38 +275,6 @@ fun QuickCheckInSheet(
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
-
-            Surface(
-                onClick = {
-                    val isCalm = selectedOutcome == NeuralOutcome.CALM_CHECKIN
-                    val durSec = if (selectedOutcome == NeuralOutcome.SCROLLED) selectedDurationMin * 60 else 0
-                    onSave(
-                        if (isCalm) "" else selectedPlatform.packageName,
-                        if (isCalm) "Calm Check-In" else selectedPlatform.displayName,
-                        selectedTrigger,
-                        selectedOutcome,
-                        durSec,
-                        if (isCalm) 1 else intensity,
-                        note.trim()
-                    )
-                },
-                shape = RoundedCornerShape(999.dp),
-                color = colors.terracotta,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .testTag("neural_save_checkin_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "Save Check-In",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onTerracotta
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }

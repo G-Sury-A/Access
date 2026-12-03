@@ -25,21 +25,35 @@ import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.AccessAchievement
 import com.example.data.local.MaterialBadgeTier
+import com.example.ui.components.AccessPrimaryPillButton
+import com.example.ui.components.AccessSecondaryPillButton
+import com.example.ui.components.AccessSegmentedControl
+import com.example.ui.components.AccessStickySheetShell
+import com.example.ui.components.AccessTopBar
 import com.example.ui.components.EdgeToEdgeDotMatrixHeatmap
 import com.example.ui.components.SettingsGearButton
 import com.example.ui.theme.AccessMonoStyles
@@ -49,6 +63,12 @@ import com.example.viewmodel.AchievementUiItem
 import java.text.NumberFormat
 import java.util.Locale
 
+private enum class InsightsSectionTab(val label: String) {
+    CONSISTENCY("Consistency"),
+    ACHIEVEMENTS("Achievements")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InsightsRewardsScreen(
     state: AccessUiState,
@@ -58,14 +78,13 @@ fun InsightsRewardsScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = AccessTokens.colors
-    val numFmt = NumberFormat.getIntegerInstance(Locale.US)
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
     val totalBlockedAllTime = state.appRules.sumOf { it.blockedCount }
     val totalReclaimedMinutes = state.dailyRecords.sumOf { it.reclaimedMinutes } + state.userState.vaultBalanceMinutes
 
     val achievements = state.achievements
     val claimedCount = achievements.count { it.isClaimed }
     val unclaimedCount = state.unclaimedAchievementCount
-    val unclaimedVaultMins = state.unclaimedVaultMinutes
 
     val ownedFreezes = state.userState.streakFreezes
     val maxFreezes = state.maxStreakFreezes
@@ -76,6 +95,9 @@ fun InsightsRewardsScreen(
     val canForgeFreeze = ownedFreezes < maxFreezes &&
         state.userState.focusPoints >= ptsCost &&
         state.userState.vaultBalanceMinutes >= vaultCost
+
+    var activeTab by rememberSaveable { mutableStateOf(InsightsSectionTab.CONSISTENCY) }
+    var showFreezeForgeSheet by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -89,40 +111,21 @@ fun InsightsRewardsScreen(
                 .widthIn(max = 600.dp)
                 .statusBarsPadding(),
             contentPadding = PaddingValues(top = 12.dp, bottom = 124.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Minimal Header with Streak Pill + Top-Right Settings Gear (Sound & Auto-Freeze live in Settings)
+            // Unified Header
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Insights",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.espresso
-                        )
-                        Text(
-                            text = "$totalBlockedAllTime BLOCKED • ${numFmt.format(state.userState.focusPoints)} PTS",
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = colors.taupe
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                AccessTopBar(
+                    title = "Insights",
+                    subtitle = "$totalBlockedAllTime BLOCKED • ${numFmt.format(state.userState.focusPoints)} PTS",
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    trailing = {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = colors.card
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
@@ -139,16 +142,15 @@ fun InsightsRewardsScreen(
                                 )
                             }
                         }
-
                         SettingsGearButton(
                             onClick = onOpenSettings,
                             hasSetupAlert = !state.accessibilityEnabled
                         )
                     }
-                }
+                )
             }
 
-            // Borderless Edge-to-Edge Dot Matrix Heatmap owning the matte canvas
+            // Borderless Edge-to-Edge Dot Matrix Heatmap owning the canvas
             item {
                 EdgeToEdgeDotMatrixHeatmap(
                     records = state.dailyRecords,
@@ -156,282 +158,306 @@ fun InsightsRewardsScreen(
                 )
             }
 
-            // Clean Consistency Streak & High-Stakes Streak Freeze Forge Card
+            // 2-Segment Sliding Switcher: Consistency | Achievements
             item {
+                val tabs = InsightsSectionTab.entries
                 Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    BentoCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        showDotMatrix = true
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Column {
-                                Text(
-                                    text = "CONSISTENCY STREAK",
-                                    style = AccessMonoStyles.TelemetrySmall,
-                                    color = colors.taupe
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "${state.userState.currentStreak} days",
-                                    style = MaterialTheme.typography.displayMedium.copy(fontSize = 40.sp),
-                                    color = colors.espresso
-                                )
-                                Text(
-                                    text = "Best ${state.userState.longestStreak}d • ${totalReclaimedMinutes}m reclaimed",
-                                    style = AccessMonoStyles.TelemetrySmall,
-                                    color = colors.taupe
-                                )
+                    AccessSegmentedControl(
+                        items = tabs.map { tab ->
+                            if (tab == InsightsSectionTab.ACHIEVEMENTS && unclaimedCount > 0) {
+                                "Achievements ($unclaimedCount)"
+                            } else {
+                                tab.label
                             }
+                        },
+                        selectedIndex = tabs.indexOf(activeTab).coerceAtLeast(0),
+                        onSelect = { idx -> activeTab = tabs[idx] },
+                        testTagForIndex = { idx -> "insights_tab_${tabs[idx].name.lowercase()}" }
+                    )
+                }
+            }
 
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(colors.softSurface)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center
+            when (activeTab) {
+                InsightsSectionTab.CONSISTENCY -> {
+                    item {
+                        Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                            BentoCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                showDotMatrix = true
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AcUnit,
-                                        contentDescription = "Streak freezes",
-                                        tint = colors.lavender,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "$ownedFreezes/$maxFreezes",
-                                        style = AccessMonoStyles.TelemetryMedium,
-                                        color = colors.espresso
-                                    )
-                                    Text(
-                                        text = "FREEZES",
-                                        style = AccessMonoStyles.TelemetrySmall,
-                                        color = colors.taupe
-                                    )
-                                }
-                            }
-                        }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = "CONSISTENCY STREAK",
+                                            style = AccessMonoStyles.TelemetrySmall,
+                                            color = colors.taupe
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "${state.userState.currentStreak} days",
+                                            style = MaterialTheme.typography.displayMedium.copy(fontSize = 42.sp),
+                                            color = colors.espresso
+                                        )
+                                        Text(
+                                            text = "Best ${state.userState.longestStreak}d • ${totalReclaimedMinutes}m reclaimed",
+                                            style = AccessMonoStyles.TelemetrySmall,
+                                            color = colors.taupe
+                                        )
+                                    }
 
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        // 7-day consistency rings
-                        val weekDays = listOf("M", "T", "W", "T", "F", "S", "S")
-                        val activeDots = state.userState.currentStreak.coerceIn(1, 7)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            weekDays.forEachIndexed { idx, letter ->
-                                val completed = idx < activeDots
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Box(
                                         modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (completed) colors.terracotta else colors.softSurface
-                                            ),
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(colors.softSurface)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (completed) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = "Streak day complete",
-                                                tint = colors.onTerracotta,
-                                                modifier = Modifier.size(16.dp)
+                                                imageVector = Icons.Rounded.AcUnit,
+                                                contentDescription = "Streak freezes",
+                                                tint = colors.lavender,
+                                                modifier = Modifier.size(18.dp)
                                             )
-                                        } else {
+                                            Spacer(modifier = Modifier.height(2.dp))
                                             Text(
-                                                text = letter,
+                                                text = "$ownedFreezes/$maxFreezes",
+                                                style = AccessMonoStyles.TelemetryMedium,
+                                                color = colors.espresso
+                                            )
+                                            Text(
+                                                text = "FREEZES",
                                                 style = AccessMonoStyles.TelemetrySmall,
                                                 color = colors.taupe
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = letter,
-                                        style = AccessMonoStyles.TelemetrySmall,
-                                        color = if (completed) colors.espresso else colors.stone
-                                    )
                                 }
-                            }
-                        }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                                Spacer(modifier = Modifier.height(18.dp))
 
-                        // Ultra-Expensive Streak Freeze Forge Requirements Panel
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.softSurface,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                                // Clean 7-day consistency rings
+                                val weekDays = listOf("M", "T", "W", "T", "F", "S", "S")
+                                val activeDots = state.userState.currentStreak.coerceIn(1, 7)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        text = if (ownedFreezes >= maxFreezes) {
-                                            "VAULT STOCK FULL ($maxFreezes/$maxFreezes)"
-                                        } else {
-                                            "STREAK FREEZE FORGE • TIER ${ownedFreezes + 1}/$maxFreezes"
-                                        },
-                                        style = AccessMonoStyles.TelemetrySmall,
-                                        color = colors.terracotta
-                                    )
-                                    Text(
-                                        text = "HIGH STAKES",
-                                        style = AccessMonoStyles.TelemetrySmall,
-                                        color = colors.taupe
-                                    )
+                                    weekDays.forEachIndexed { idx, letter ->
+                                        val completed = idx < activeDots
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (completed) colors.terracotta else colors.softSurface
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (completed) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = "Streak day complete",
+                                                        tint = colors.onTerracotta,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = letter,
+                                                        style = AccessMonoStyles.TelemetrySmall,
+                                                        color = colors.taupe
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = letter,
+                                                style = AccessMonoStyles.TelemetrySmall,
+                                                color = if (completed) colors.espresso else colors.stone
+                                            )
+                                        }
+                                    }
                                 }
 
-                                if (ownedFreezes < maxFreezes) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "Focus Points",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = colors.espresso
-                                        )
-                                        Text(
-                                            text = "${numFmt.format(state.userState.focusPoints)} / ${numFmt.format(ptsCost)} pts",
-                                            style = AccessMonoStyles.TelemetrySmall,
-                                            color = if (state.userState.focusPoints >= ptsCost) colors.sage else colors.taupe
-                                        )
-                                    }
-                                    LinearProgressIndicator(
-                                        progress = { ptsProgress },
-                                        color = if (state.userState.focusPoints >= ptsCost) colors.sage else colors.espresso,
-                                        trackColor = colors.card,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                    )
+                                Spacer(modifier = Modifier.height(18.dp))
 
-                                    Spacer(modifier = Modifier.height(2.dp))
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "Time Vault Sacrifice",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = colors.espresso
-                                        )
-                                        Text(
-                                            text = "${state.userState.vaultBalanceMinutes}m / ${vaultCost}m",
-                                            style = AccessMonoStyles.TelemetrySmall,
-                                            color = if (state.userState.vaultBalanceMinutes >= vaultCost) colors.sage else colors.taupe
-                                        )
-                                    }
-                                    LinearProgressIndicator(
-                                        progress = { vaultProgress },
-                                        color = if (state.userState.vaultBalanceMinutes >= vaultCost) colors.sage else colors.terracotta,
-                                        trackColor = colors.card,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                    )
-
-                                    Text(
-                                        text = "Escalates: 2,500 pts+45m → 4,500 pts+60m → 7,500 pts+90m",
-                                        style = AccessMonoStyles.TelemetrySmall,
-                                        color = colors.taupe
-                                    )
-                                }
+                                AccessPrimaryPillButton(
+                                    text = if (ownedFreezes >= maxFreezes) {
+                                        "Streak Freezes Full ($maxFreezes/$maxFreezes)"
+                                    } else {
+                                        "Open Streak Freeze Forge"
+                                    },
+                                    icon = Icons.Rounded.AcUnit,
+                                    containerColor = if (canForgeFreeze) colors.matteBlack else colors.softSurface,
+                                    contentColor = if (canForgeFreeze) colors.onMatteBlack else colors.espresso,
+                                    onClick = { showFreezeForgeSheet = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "open_freeze_forge_button"
+                                )
                             }
                         }
+                    }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Surface(
-                            onClick = onRedeemStreakFreeze,
-                            enabled = canForgeFreeze,
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (canForgeFreeze) colors.matteBlack else colors.softSurface,
+                    // Concise Lifetime Summary Pair
+                    item {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("redeem_freeze_button")
+                                .padding(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 13.dp, horizontal = 14.dp),
-                                contentAlignment = Alignment.Center
+                            BentoCard(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "FOCUS POINTS",
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = colors.taupe
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = numFmt.format(state.userState.focusPoints),
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = colors.espresso
+                                )
+                            }
+                            BentoCard(
+                                onClick = { activeTab = InsightsSectionTab.ACHIEVEMENTS },
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Text(
-                                    text = when {
-                                        ownedFreezes >= maxFreezes -> "Max $maxFreezes Streak Freezes Stocked"
-                                        canForgeFreeze -> "Forge Streak Freeze • ${numFmt.format(ptsCost)} pts + ${vaultCost}m Vault"
-                                        else -> "Requires ${numFmt.format(ptsCost)} pts & ${vaultCost}m Vault"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (canForgeFreeze) colors.onMatteBlack else colors.taupe
+                                    text = "REWARDS",
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = if (unclaimedCount > 0) colors.terracotta else colors.taupe
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "$claimedCount / ${achievements.size}",
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = colors.espresso
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            // Achievements & Permanent Time Vault Rewards Section Header
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "ACHIEVEMENTS & PERMANENT REWARDS",
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = colors.taupe
-                        )
-                        Text(
-                            text = "$claimedCount of ${achievements.size} claimed • +15m to +20m never expire",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.espresso
-                        )
-                    }
-                    if (unclaimedCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(colors.terracotta)
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "+${unclaimedVaultMins}m READY",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.onTerracotta
+                InsightsSectionTab.ACHIEVEMENTS -> {
+                    items(achievements, key = { it.achievement.id }) { item ->
+                        Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                            AchievementCard(
+                                item = item,
+                                onClaim = { onClaimAchievement(item.achievement) }
                             )
                         }
                     }
                 }
             }
+        }
+    }
 
-            // Claimable Achievement Cards
-            items(achievements, key = { it.achievement.id }) { item ->
-                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    AchievementCard(
-                        item = item,
-                        onClaim = { onClaimAchievement(item.achievement) }
+    // Focused Streak Freeze Forge Bottom Sheet (replaces cluttered nested card!)
+    if (showFreezeForgeSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showFreezeForgeSheet = false },
+            sheetState = sheetState,
+            containerColor = colors.card,
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+        ) {
+            AccessStickySheetShell(
+                eyebrow = "TIER ${(ownedFreezes + 1).coerceAtMost(maxFreezes)} OF $maxFreezes • HIGH STAKES",
+                title = "Streak Freeze Forge",
+                subtitle = if (ownedFreezes >= maxFreezes) {
+                    "Maximum $maxFreezes freezes stocked. Your streak is protected."
+                } else {
+                    "Exchange Focus Points and Time Vault minutes to forge a streak shield."
+                },
+                footer = {
+                    AccessPrimaryPillButton(
+                        text = when {
+                            ownedFreezes >= maxFreezes -> "Max $maxFreezes Freezes Stocked"
+                            canForgeFreeze -> "Forge Freeze • ${numFmt.format(ptsCost)} pts + ${vaultCost}m"
+                            else -> "Need ${numFmt.format(ptsCost)} pts & ${vaultCost}m Vault"
+                        },
+                        icon = Icons.Rounded.AcUnit,
+                        enabled = canForgeFreeze,
+                        containerColor = colors.matteBlack,
+                        contentColor = colors.onMatteBlack,
+                        playHaptic = false,
+                        onClick = {
+                            onRedeemStreakFreeze()
+                            showFreezeForgeSheet = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "redeem_freeze_button"
                     )
+                }
+            ) {
+                if (ownedFreezes < maxFreezes) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Focus Points",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.espresso
+                                )
+                                Text(
+                                    text = "${numFmt.format(state.userState.focusPoints)} / ${numFmt.format(ptsCost)}",
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = if (state.userState.focusPoints >= ptsCost) colors.sage else colors.taupe
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { ptsProgress },
+                                color = if (state.userState.focusPoints >= ptsCost) colors.sage else colors.espresso,
+                                trackColor = colors.softSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Time Vault Sacrifice",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.espresso
+                                )
+                                Text(
+                                    text = "${state.userState.vaultBalanceMinutes}m / ${vaultCost}m",
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = if (state.userState.vaultBalanceMinutes >= vaultCost) colors.sage else colors.taupe
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { vaultProgress },
+                                color = if (state.userState.vaultBalanceMinutes >= vaultCost) colors.sage else colors.terracotta,
+                                trackColor = colors.softSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                        }
+
+                        Text(
+                            text = "Escalation tiers: 2,500 pts + 45m → 4,500 pts + 60m → 7,500 pts + 90m",
+                            style = AccessMonoStyles.TelemetrySmall,
+                            color = colors.taupe
+                        )
+                    }
                 }
             }
         }
@@ -448,18 +474,10 @@ private fun AchievementCard(
     val canClaim = item.isUnlocked && !item.isClaimed
 
     val swatchBrush = when (ach.materialTier) {
-        MaterialBadgeTier.RAW_STONE -> Brush.linearGradient(
-            listOf(colors.softSurface, colors.stone)
-        )
-        MaterialBadgeTier.BRUSHED_COPPER -> Brush.linearGradient(
-            listOf(colors.copper, colors.terracotta)
-        )
-        MaterialBadgeTier.WARM_BRONZE -> Brush.linearGradient(
-            listOf(colors.frostedTaupe, colors.warmBronze)
-        )
-        MaterialBadgeTier.FROSTED_OBSIDIAN -> Brush.linearGradient(
-            listOf(colors.taupe, colors.matteBlack)
-        )
+        MaterialBadgeTier.RAW_STONE -> Brush.linearGradient(listOf(colors.softSurface, colors.stone))
+        MaterialBadgeTier.BRUSHED_COPPER -> Brush.linearGradient(listOf(colors.copper, colors.terracotta))
+        MaterialBadgeTier.WARM_BRONZE -> Brush.linearGradient(listOf(colors.frostedTaupe, colors.warmBronze))
+        MaterialBadgeTier.FROSTED_OBSIDIAN -> Brush.linearGradient(listOf(colors.taupe, colors.matteBlack))
     }
 
     BentoCard(
@@ -470,12 +488,12 @@ private fun AchievementCard(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(swatchBrush),
                 contentAlignment = Alignment.Center
@@ -484,7 +502,7 @@ private fun AchievementCard(
                     imageVector = if (item.isClaimed) Icons.Rounded.Check else Icons.Rounded.WorkspacePremium,
                     contentDescription = ach.title,
                     tint = colors.onTerracotta.copy(alpha = if (item.isUnlocked) 0.96f else 0.55f),
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
@@ -498,59 +516,33 @@ private fun AchievementCard(
                         text = ach.title,
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.espresso,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                when {
-                                    item.isClaimed -> colors.sage.copy(alpha = 0.16f)
-                                    canClaim -> colors.terracotta.copy(alpha = 0.16f)
-                                    else -> colors.softSurface
-                                }
-                            )
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = "+${ach.vaultRewardMinutes}m PERM",
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = when {
-                                item.isClaimed -> colors.sage
-                                canClaim -> colors.terracotta
-                                else -> colors.taupe
-                            }
-                        )
-                    }
+                    Text(
+                        text = "+${ach.vaultRewardMinutes}m",
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = when {
+                            item.isClaimed -> colors.sage
+                            canClaim -> colors.terracotta
+                            else -> colors.taupe
+                        }
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = ach.description,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.taupe
+                    color = colors.taupe,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = item.progressLabel,
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                    Text(
-                        text = "+${ach.focusPointsReward} PTS",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.espresso
-                    )
-                }
 
-                Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = { item.progress },
                     modifier = Modifier
@@ -565,44 +557,34 @@ private fun AchievementCard(
                     trackColor = colors.softSurface
                 )
 
-                if (canClaim || item.isClaimed) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        if (canClaim) {
-                            Surface(
-                                onClick = onClaim,
-                                shape = RoundedCornerShape(999.dp),
-                                color = colors.matteBlack,
-                                modifier = Modifier.testTag("claim_achievement_${ach.id}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CardGiftcard,
-                                        contentDescription = "Claim reward",
-                                        tint = colors.terracotta,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = "Claim +${ach.vaultRewardMinutes}m Permanent",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.onMatteBlack
-                                    )
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = "CLAIMED • +${ach.vaultRewardMinutes}m PERMANENT VAULT",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.sage
-                            )
-                        }
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (item.isClaimed) "CLAIMED" else item.progressLabel,
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = if (item.isClaimed) colors.sage else colors.taupe
+                    )
+                    if (canClaim) {
+                        AccessSecondaryPillButton(
+                            text = "Claim +${ach.vaultRewardMinutes}m",
+                            icon = Icons.Rounded.CardGiftcard,
+                            iconTint = colors.terracotta,
+                            active = true,
+                            playHaptic = false,
+                            onClick = onClaim,
+                            testTag = "claim_achievement_${ach.id}"
+                        )
+                    } else {
+                        Text(
+                            text = "+${ach.focusPointsReward} PTS",
+                            style = AccessMonoStyles.TelemetrySmall,
+                            color = colors.taupe
+                        )
                     }
                 }
             }

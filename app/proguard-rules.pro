@@ -16,6 +16,17 @@
 # debugging stack traces.
 #-keepattributes SourceFile,LineNumberTable
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep zero-argument constructors for Jetpack Glance ActionCallback classes
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
+}
+
+# Preserve Firestore data models used with toObject/toObjects reflection
+-keepclassmembers class com.example.data.cloud.** {
+    public *;
+}
+
+# Preserve Room database implementation and entities
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class * { *; }
+
