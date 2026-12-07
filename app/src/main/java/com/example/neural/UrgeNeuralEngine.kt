@@ -133,7 +133,8 @@ class UrgeNeuralNetwork(
         for (j in 0 until h1Size) {
             var sum = bH1[j]
             for (i in 0 until inputSize) {
-                sum += input[i] * wIH[i][j]
+                val xi = if (input[i].isFinite()) input[i] else 0f
+                sum += xi * wIH[i][j]
             }
             h1[j] = leakyRelu(sum)
         }
@@ -151,7 +152,8 @@ class UrgeNeuralNetwork(
         for (k in 0 until h2Size) {
             outSum += h2[k] * wHO[k][0]
         }
-        return sigmoid(outSum)
+        val out = sigmoid(outSum)
+        return if (out.isFinite()) out else 0.5f
     }
 
     @Synchronized
@@ -247,6 +249,42 @@ class UrgeNeuralNetwork(
             precision = calibration.precision,
             recall = calibration.recall,
             f05Score = calibration.f05
+        )
+    }
+
+    /**
+     * Evaluates current network weights on a labeled dataset without modifying parameters.
+     */
+    @Synchronized
+    fun evaluate(
+        dataset: List<WeightedSample>,
+        threshold: Float = 0.65f,
+        calibrate: Boolean = false
+    ): TrainingResult {
+        if (dataset.isEmpty()) {
+            return TrainingResult(loss = 0f, valAccuracy = 0f, epochsRun = 0, optimalThreshold = threshold)
+        }
+        var lossSum = 0f
+        var weightSum = 0f
+        for (sample in dataset) {
+            val w = sample.weight.coerceAtLeast(0.05f)
+            val yHat = forward(sample.features).coerceIn(1e-6f, 1f - 1e-6f)
+            lossSum += w * -(sample.label * ln(yHat) + (1f - sample.label) * ln(1f - yHat))
+            weightSum += w
+        }
+        val metrics = if (calibrate) {
+            calibrateThreshold(dataset)
+        } else {
+            evaluateAtThreshold(dataset, threshold)
+        }
+        return TrainingResult(
+            loss = if (weightSum > 0f) lossSum / weightSum else 0f,
+            valAccuracy = metrics.accuracy,
+            epochsRun = adamStep,
+            optimalThreshold = metrics.threshold,
+            precision = metrics.precision,
+            recall = metrics.recall,
+            f05Score = metrics.f05
         )
     }
 
@@ -474,6 +512,19 @@ class UrgeNeuralNetwork(
         }
     }
 
+    fun readOptimalThreshold(json: String): Float? {
+        val marker = "\"optimalThreshold\":"
+        val idx = json.indexOf(marker)
+        if (idx < 0) return null
+        var pos = idx + marker.length
+        while (pos < json.length && json[pos].isWhitespace()) pos++
+        val start = pos
+        while (pos < json.length && (json[pos].isDigit() || json[pos] == '.' || json[pos] == '-' || json[pos] == '+')) {
+            pos++
+        }
+        return json.substring(start, pos).toFloatOrNull()?.coerceIn(0.50f, 0.85f)
+    }
+
     private fun appendArray(sb: StringBuilder, arr: FloatArray) {
         sb.append('[')
         for (i in arr.indices) {
@@ -552,8 +603,8 @@ class UrgeNeuralNetwork(
     private fun parseArrayField(json: String, key: String, dest: FloatArray): Boolean {
         val raw = extractBracketed(json, key) ?: return false
         val vals = parseFloatNumbers(raw)
-        val count = min(vals.size, dest.size)
-        for (i in 0 until count) {
+        if (vals.size != dest.size || vals.any { !it.isFinite() }) return false
+        for (i in dest.indices) {
             dest[i] = vals[i]
         }
         return true
@@ -562,13 +613,13 @@ class UrgeNeuralNetwork(
     private fun parseMatrixField(json: String, key: String, dest: Array<FloatArray>): Boolean {
         val raw = extractBracketed(json, key) ?: return false
         val vals = parseFloatNumbers(raw)
+        val expected = dest.size * (dest.firstOrNull()?.size ?: 0)
+        if (vals.size != expected || vals.any { !it.isFinite() }) return false
         var cursor = 0
         for (r in dest.indices) {
             val row = dest[r]
             for (c in row.indices) {
-                if (cursor < vals.size) {
-                    row[c] = vals[cursor++]
-                }
+                row[c] = vals[cursor++]
             }
         }
         return true
@@ -577,6 +628,10 @@ class UrgeNeuralNetwork(
     private fun leakyRelu(x: Float): Float = if (x > 0f) x else 0.01f * x
     private fun leakyReluDeriv(x: Float): Float = if (x > 0f) 1f else 0.01f
     private fun sigmoid(x: Float): Float = (1.0 / (1.0 + exp(-x.toDouble().coerceIn(-30.0, 30.0)))).toFloat()
+
+    companion object {
+        const val PRETRAINED_ASSET_PATH = "urge_neural_pretrained.json"
+    }
 }
 
 class FeatureEncoder {
