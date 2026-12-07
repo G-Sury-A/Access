@@ -1,7 +1,9 @@
 package com.example.domain
 
 import android.content.Context
+import com.example.data.cloud.CloudSyncRepository
 import com.example.data.local.AccessDatabase
+import com.example.data.local.AccessPreferences
 import com.example.data.local.NeuralEventSource
 import com.example.data.local.NeuralMaturityStage
 import com.example.data.local.NeuralModelSnapshot
@@ -13,16 +15,27 @@ import com.example.neural.CurrentHourSnapshot
 import com.example.neural.DeviceContextClassifier
 import com.example.neural.EmergingSurgeItem
 import com.example.neural.FeatureAttribution
+import com.example.neural.FeatureEncoder
 import com.example.neural.HourLiveStatus
 import com.example.neural.HourlyCurvePoint
 import com.example.neural.LiveDeviceContext
 import com.example.neural.PatternHourlyEngine
+import com.example.neural.PatternInsightAnalyzer
+import com.example.neural.TrainingResult
+import com.example.neural.UrgeNeuralNetwork
+import com.example.neural.WeightedSample
 import com.example.service.UsageStatsTracker
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Calendar
 import java.util.UUID
 
@@ -33,11 +46,26 @@ class NeuralRepository(
     private val appContext = context.applicationContext
     private val neuralDao = database.neuralDao()
     private val accessDao = database.accessDao()
+    private val preferences = AccessPreferences(appContext)
+    private val cloudSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cloudUploadMutex = Mutex()
     private val engine = PatternHourlyEngine()
+    private val encoder = FeatureEncoder()
+    private val network = UrgeNeuralNetwork()
+    private val insightAnalyzer = PatternInsightAnalyzer()
     private val engineMutex = Mutex()
 
     @Volatile
     private var stateLoaded = false
+
+    @Volatile
+    private var mlpLoaded = false
+
+    @Volatile
+    private var mlpThreshold = DEFAULT_ALERT_THRESHOLD
+
+    @Volatile
+    private var latestMlpMetrics = TrainingResult(0f, 0f, 0, optimalThreshold = DEFAULT_ALERT_THRESHOLD)
 
     val recentEventsFlow: Flow<List<UrgeTelemetryEvent>> = neuralDao.observeRecentEvents()
     val modelSnapshotFlow: Flow<NeuralModelSnapshot?> = neuralDao.observeModelSnapshot()
@@ -51,6 +79,7 @@ class NeuralRepository(
     }
 
     private suspend fun ensureLoadedLocked() {
+        ensureMlpLoadedLocked()
         val now = System.currentTimeMillis()
         val snapshot = neuralDao.getModelSnapshot()
         val loadedV2 = snapshot != null &&
@@ -70,6 +99,55 @@ class NeuralRepository(
             rebuildChronologicallyLocked(now = now)
         }
         stateLoaded = true
+    }
+
+    private fun ensureMlpLoadedLocked(forceResetToPretrained: Boolean = false) {
+        if (mlpLoaded && !forceResetToPretrained) return
+        val liveFile = File(appContext.filesDir, LIVE_MLP_WEIGHTS_FILE)
+        if (!forceResetToPretrained && liveFile.exists()) {
+            val loaded = runCatching {
+                val json = liveFile.readText()
+                if (network.deserializeWeights(json)) {
+                    network.readOptimalThreshold(json)?.let { mlpThreshold = it }
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (loaded) {
+                mlpLoaded = true
+                return
+            }
+        }
+
+        val assetLoaded = runCatching {
+            appContext.assets.open(UrgeNeuralNetwork.PRETRAINED_ASSET_PATH).bufferedReader().use { reader ->
+                val json = reader.readText()
+                if (network.deserializeWeights(json)) {
+                    mlpThreshold = network.readOptimalThreshold(json) ?: DEFAULT_ALERT_THRESHOLD
+                    true
+                } else {
+                    false
+                }
+            }
+        }.getOrDefault(false)
+
+        if (!assetLoaded && forceResetToPretrained) {
+            network.resetWeights()
+            mlpThreshold = DEFAULT_ALERT_THRESHOLD
+        }
+        mlpLoaded = true
+    }
+
+    private fun persistLiveMlpWeightsLocked() {
+        runCatching {
+            val payload = buildString {
+                val raw = network.serializeWeights()
+                append("{\"optimalThreshold\":").append(mlpThreshold).append(',')
+                append(raw.removePrefix("{"))
+            }
+            File(appContext.filesDir, LIVE_MLP_WEIGHTS_FILE).writeText(payload)
+        }
     }
 
     /**
@@ -165,6 +243,9 @@ class NeuralRepository(
             neuralDao.upsertModelSnapshot(updatedSnap)
 
             rebuildChronologicallyLocked(now = now)
+            if (eventsToInsert.isNotEmpty()) {
+                scheduleNeuralCloudUpload(immediate = true)
+            }
             eventsToInsert.isNotEmpty()
         }
     }
@@ -239,7 +320,9 @@ class NeuralRepository(
 
             neuralDao.upsertEvent(taggedEvent)
             neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            fineTuneMlpFromStoredEventsLocked(epochs = 6)
             persistEngineSnapshotLocked(now = now)
+            scheduleNeuralCloudUpload(immediate = true)
             taggedEvent
         }
     }
@@ -330,7 +413,9 @@ class NeuralRepository(
             )
             neuralDao.upsertEvent(taggedEvent)
             neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            fineTuneMlpFromStoredEventsLocked(epochs = 6)
             persistEngineSnapshotLocked(now = now)
+            scheduleNeuralCloudUpload(immediate = false)
         }
     }
 
@@ -377,7 +462,9 @@ class NeuralRepository(
             )
             neuralDao.upsertEvent(taggedEvent)
             neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            fineTuneMlpFromStoredEventsLocked(epochs = 4)
             persistEngineSnapshotLocked(now = now)
+            scheduleNeuralCloudUpload(immediate = false)
         }
     }
 
@@ -441,7 +528,9 @@ class NeuralRepository(
                 )
             )
             neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            fineTuneMlpFromStoredEventsLocked(epochs = 4)
             persistEngineSnapshotLocked(now = now)
+            scheduleNeuralCloudUpload(immediate = false)
             true
         }
     }
@@ -499,7 +588,9 @@ class NeuralRepository(
                 )
             )
             neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            fineTuneMlpFromStoredEventsLocked(epochs = 8)
             persistEngineSnapshotLocked(now = now)
+            scheduleNeuralCloudUpload(immediate = true)
         }
     }
 
@@ -541,7 +632,16 @@ class NeuralRepository(
         withContext(Dispatchers.IO) {
             engineMutex.withLock {
                 ensureLoadedLocked()
-                engine.predictCurrentRisk(System.currentTimeMillis())
+                val now = System.currentTimeMillis()
+                val patternRisk = engine.predictCurrentRisk(now)
+                val liveFeatures = buildLiveFeaturesLocked(now, targetPackage)
+                val mlpRisk = network.forward(liveFeatures)
+                val blended = if (engine.isCalibrating()) {
+                    0.45f * patternRisk + 0.55f * mlpRisk
+                } else {
+                    0.75f * patternRisk + 0.25f * mlpRisk
+                }
+                blended.coerceIn(0.06f, 0.95f)
             }
         }
 
@@ -577,7 +677,14 @@ class NeuralRepository(
         withContext(Dispatchers.IO) {
             engineMutex.withLock {
                 ensureLoadedLocked()
-                engine.getCurrentHourAttributions(System.currentTimeMillis(), topK)
+                val now = System.currentTimeMillis()
+                val hourlyAttrs = engine.getCurrentHourAttributions(now, topK)
+                if (hourlyAttrs.size >= topK) return@withLock hourlyAttrs
+                val liveFeatures = buildLiveFeaturesLocked(now, "com.instagram.android")
+                val mlpAttrs = insightAnalyzer.computeFeatureAttribution(network, liveFeatures, topK = 1)
+                (hourlyAttrs + mlpAttrs)
+                    .distinctBy { it.featureName }
+                    .take(topK)
             }
         }
 
@@ -607,6 +714,9 @@ class NeuralRepository(
         engineMutex.withLock {
             neuralDao.deleteAllEvents()
             engine.reset()
+            runCatching { File(appContext.filesDir, LIVE_MLP_WEIGHTS_FILE).delete() }
+            ensureMlpLoadedLocked(forceResetToPretrained = true)
+            latestMlpMetrics = TrainingResult(0f, 0f, 0, optimalThreshold = mlpThreshold)
             stateLoaded = true
             neuralDao.upsertModelSnapshot(
                 NeuralModelSnapshot(
@@ -617,7 +727,7 @@ class NeuralRepository(
                     bootstrapCompleted = false,
                     autoGuardPausedByUser = false,
                     neuralAutoGuardEnabled = false,
-                    sensitivityThreshold = DEFAULT_ALERT_THRESHOLD
+                    sensitivityThreshold = mlpThreshold
                 )
             )
         }
@@ -658,7 +768,124 @@ class NeuralRepository(
             neuralDao.upsertEvents(updatedEvents)
         }
 
+        fineTuneMlpFromStoredEventsLocked(epochs = 12)
         persistEngineSnapshotLocked(now = now, isFullRebuild = true)
+    }
+
+    private suspend fun buildLiveFeaturesLocked(
+        nowMs: Long,
+        targetPackage: String
+    ): FloatArray {
+        val gapMinutes = computeGapSinceLastUrgeMinutes(nowMs)
+        val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, nowMs)
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val burst60m = neuralDao.getEventsInWindow(nowMs - 60L * 60_000L, nowMs).size
+        val weekEvents = neuralDao.getEventsAfter(nowMs - 7L * 24L * 3600_000L)
+        val rollingRate = if (weekEvents.isEmpty()) {
+            0.5f
+        } else {
+            val pos = weekEvents.count {
+                it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name
+            }
+            (pos.toFloat() / weekEvents.size.toFloat()).coerceIn(0f, 1f)
+        }
+        return encoder.encodeRaw(
+            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+            gapMinutes = gapMinutes,
+            burst60m = burst60m,
+            sessionDurationSeconds = 0,
+            rolling7dUrgeRate = rollingRate,
+            contextState = liveCtx.contextState,
+            isCharging = liveCtx.isCharging,
+            appSwitchCount5m = liveCtx.appSwitchesLast5m,
+            strictModeActive = false,
+            urgeIntensity = 3,
+            targetPackage = targetPackage
+        )
+    }
+
+    private suspend fun fineTuneMlpFromStoredEventsLocked(epochs: Int) {
+        ensureMlpLoadedLocked()
+        val events = neuralDao.getLatestEvents(240).asReversed()
+        if (events.size < MIN_MLP_FINETUNE_EVENTS) {
+            if (events.size >= 4) {
+                latestMlpMetrics = network.evaluate(encodeEventsForMlp(events), threshold = mlpThreshold)
+            } else {
+                latestMlpMetrics = TrainingResult(0f, 0f, 0, optimalThreshold = mlpThreshold)
+            }
+            return
+        }
+        val samples = encodeEventsForMlp(events)
+        val posCount = samples.count { it.label >= 0.5f }
+        val negCount = samples.size - posCount
+        if (posCount < MIN_MLP_CLASS_COUNT || negCount < MIN_MLP_CLASS_COUNT) {
+            latestMlpMetrics = network.evaluate(samples, threshold = mlpThreshold)
+            return
+        }
+
+        // Snapshot weights before gentle online update so bad/noisy updates roll back safely
+        val backupWeights = network.serializeWeights()
+        val backupThreshold = mlpThreshold
+        val result = network.trainWeighted(
+            dataset = samples,
+            epochs = epochs.coerceIn(2, 6),
+            learningRate = 0.0008f,
+            l2Lambda = 0.0005f,
+            validationSplit = 0.2f,
+            optimizeThreshold = true
+        )
+        if (result.epochsRun > 0 && result.valAccuracy >= 0.70f && result.f05Score >= 0.65f) {
+            mlpThreshold = result.optimalThreshold.coerceIn(0.50f, 0.85f)
+            latestMlpMetrics = result
+            persistLiveMlpWeightsLocked()
+        } else {
+            network.deserializeWeights(backupWeights)
+            mlpThreshold = backupThreshold
+            latestMlpMetrics = network.evaluate(samples, threshold = mlpThreshold)
+        }
+    }
+
+    private fun encodeEventsForMlp(events: List<UrgeTelemetryEvent>): List<WeightedSample> {
+        val sevenDaysMs = 7L * 24L * 3600_000L
+        val window = ArrayDeque<Pair<Long, Boolean>>()
+        var posInWindow = 0
+        val out = ArrayList<WeightedSample>(events.size * 2)
+        for (ev in events) {
+            while (window.isNotEmpty() && (ev.timestampMs - window.first().first) > sevenDaysMs) {
+                if (window.removeFirst().second) posInWindow--
+            }
+            val isPos = ev.outcome == NeuralOutcome.SCROLLED.name || ev.outcome == NeuralOutcome.BLOCKED.name
+            val rollingRate = if (window.isEmpty()) 0.5f else (posInWindow.toFloat() / window.size.toFloat())
+            window.addLast(ev.timestampMs to isPos)
+            if (isPos) posInWindow++
+            val weight = if (ev.source == NeuralEventSource.MANUAL_JOURNAL.name) 1.25f else 1.0f
+            val label = if (isPos) 1f else 0f
+            out.add(
+                WeightedSample(
+                    features = encoder.encode(ev, rolling7dUrgeRate = rollingRate),
+                    label = label,
+                    weight = weight
+                )
+            )
+            // Also include pre-session masked variant so online fine-tuning preserves live interception accuracy
+            out.add(
+                WeightedSample(
+                    features = encoder.encode(
+                        ev.copy(
+                            sessionDurationSeconds = 0,
+                            urgeIntensity = 3,
+                            trigger = NeuralTrigger.AUTO_SIGNAL.name,
+                            strictModeActive = false
+                        ),
+                        rolling7dUrgeRate = rollingRate
+                    ),
+                    label = label,
+                    weight = weight
+                )
+            )
+        }
+        return out
     }
 
     private suspend fun persistEngineSnapshotLocked(
@@ -686,7 +913,15 @@ class NeuralRepository(
         }
 
         val autoGuardActive = newStage == NeuralMaturityStage.READY && !currentSnap.autoGuardPausedByUser
-        val safeThreshold = currentSnap.sensitivityThreshold.coerceIn(0.50f, 0.85f)
+        val hasMlpMetrics = latestMlpMetrics.epochsRun > 0
+        val resolvedValAcc = if (hasMlpMetrics) {
+            latestMlpMetrics.valAccuracy
+        } else if (activePatternHours > 0) {
+            1f
+        } else {
+            (activeDays / 2f).coerceIn(0f, 1f)
+        }
+        val safeThreshold = (if (hasMlpMetrics) mlpThreshold else currentSnap.sensitivityThreshold).coerceIn(0.50f, 0.85f)
 
         neuralDao.upsertModelSnapshot(
             currentSnap.copy(
@@ -697,8 +932,11 @@ class NeuralRepository(
                 positiveCount = positiveCount,
                 negativeCount = negativeCount,
                 totalEpochs = activeDays,
-                latestLoss = 0f,
-                valAccuracy = if (activePatternHours > 0) 1f else (activeDays / 2f).coerceIn(0f, 1f),
+                latestLoss = if (hasMlpMetrics) latestMlpMetrics.loss else 0f,
+                valAccuracy = resolvedValAcc,
+                validationPrecision = if (hasMlpMetrics) latestMlpMetrics.precision else currentSnap.validationPrecision,
+                validationRecall = if (hasMlpMetrics) latestMlpMetrics.recall else currentSnap.validationRecall,
+                validationF05 = if (hasMlpMetrics) latestMlpMetrics.f05Score else currentSnap.validationF05,
                 maturityStage = newStage.name,
                 neuralAutoGuardEnabled = autoGuardActive,
                 sensitivityThreshold = safeThreshold,
@@ -730,13 +968,71 @@ class NeuralRepository(
         else -> pkg.substringAfterLast('.')
     }
 
+    suspend fun syncNeuralTrainingDataToCloud(forceAll: Boolean = false): Result<Int> = withContext(Dispatchers.IO) {
+        cloudUploadMutex.withLock {
+            val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+            if (uid.isNullOrBlank()) {
+                return@withLock Result.success(0)
+            }
+            val now = System.currentTimeMillis()
+            val lastSyncMs = runCatching { preferences.getLastNeuralCloudSyncMs() }.getOrDefault(0L)
+            val events = if (forceAll || lastSyncMs <= 0L) {
+                neuralDao.getAllEventsSnapshot()
+            } else {
+                neuralDao.getEventsAfter((lastSyncMs - 60_000L).coerceAtLeast(0L))
+            }
+            val snapshot = neuralDao.getModelSnapshot()
+            if (events.isEmpty() && snapshot == null) {
+                return@withLock Result.success(0)
+            }
+            val mlpJson = readCurrentMlpWeightsJson()
+            val repo = runCatching { CloudSyncRepository(appContext) }.getOrNull()
+                ?: return@withLock Result.success(0)
+            val res = repo.pushNeuralTrainingData(
+                events = events,
+                modelSnapshot = snapshot,
+                mlpWeightsJson = mlpJson
+            )
+            if (res.isSuccess) {
+                runCatching { preferences.setLastNeuralCloudSyncMs(now) }
+            }
+            res
+        }
+    }
+
+    private fun scheduleNeuralCloudUpload(immediate: Boolean) {
+        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        if (uid.isNullOrBlank()) return
+        cloudSyncScope.launch {
+            val now = System.currentTimeMillis()
+            val lastSync = runCatching { preferences.getLastNeuralCloudSyncMs() }.getOrDefault(0L)
+            if (!immediate && (now - lastSync) < AUTO_CLOUD_SYNC_INTERVAL_MS) return@launch
+            syncNeuralTrainingDataToCloud(forceAll = lastSync <= 0L)
+        }
+    }
+
+    private fun readCurrentMlpWeightsJson(): String {
+        val liveFile = File(appContext.filesDir, LIVE_MLP_WEIGHTS_FILE)
+        if (liveFile.exists()) {
+            val raw = runCatching { liveFile.readText() }.getOrNull()
+            if (!raw.isNullOrBlank()) return raw
+        }
+        return runCatching {
+            appContext.assets.open(UrgeNeuralNetwork.PRETRAINED_ASSET_PATH).bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+    }
+
     companion object {
         const val ARCHITECTURE_ID = PatternHourlyEngine.ARCHITECTURE_ID
         const val MIN_SAMPLES_FOR_READY = 6
+        private const val MIN_MLP_FINETUNE_EVENTS = 16
+        private const val MIN_MLP_CLASS_COUNT = 5
+        private const val LIVE_MLP_WEIGHTS_FILE = "urge_neural_live.json"
         private const val DEFAULT_ALERT_THRESHOLD = 0.60f
         private const val MAX_STORED_EVENTS = 1000
         private const val MAX_BOOTSTRAP_EVENTS = 120
         private const val CLEAN_SAMPLE_INTERVAL_MS = 60L * 60_000L
+        private const val AUTO_CLOUD_SYNC_INTERVAL_MS = 2L * 60_000L
         private const val MAX_THRESHOLD_OFFSET = 0.08f
 
         private val DEFAULT_MONITORED_PACKAGES = setOf(
