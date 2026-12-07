@@ -143,4 +143,55 @@ class UrgeNeuralEngineTest {
         assertEquals(24, curve.size)
         assertTrue(curve.all { it in 0f..1f })
     }
+
+    @Test
+    fun pretrainedWeightsDeserializeAndMirrorHighRiskVsCalmSeparation() {
+        val stream = javaClass.classLoader?.getResourceAsStream("urge_neural_pretrained.json")
+        val json = stream?.bufferedReader()?.use { it.readText() }
+            ?: java.io.File("src/test/resources/urge_neural_pretrained.json").takeIf { it.exists() }?.readText()
+            ?: java.io.File("app/src/main/assets/urge_neural_pretrained.json").readText()
+
+        val network = UrgeNeuralNetwork()
+        assertTrue("Pretrained asset JSON must deserialize", network.deserializeWeights(json))
+        val threshold = network.readOptimalThreshold(json) ?: 0.50f
+        assertTrue(threshold in 0.50f..0.85f)
+
+        val encoder = FeatureEncoder()
+        val lateNightPeak = encoder.encodeRaw(
+            hourOfDay = 23,
+            dayOfWeek = Calendar.SATURDAY,
+            gapMinutes = 8f,
+            burst60m = 4,
+            sessionDurationSeconds = 900,
+            rolling7dUrgeRate = 0.70f,
+            contextState = NeuralContextState.LATE_NIGHT_CHARGING,
+            isCharging = true,
+            appSwitchCount5m = 5,
+            trigger = NeuralTrigger.HABIT_LOOP.name,
+            strictModeActive = true,
+            urgeIntensity = 5,
+            targetPackage = "com.instagram.android"
+        )
+        val calmFocus = encoder.encodeRaw(
+            hourOfDay = 10,
+            dayOfWeek = Calendar.WEDNESDAY,
+            gapMinutes = 240f,
+            burst60m = 0,
+            sessionDurationSeconds = 3600,
+            rolling7dUrgeRate = 0.20f,
+            contextState = NeuralContextState.WORK_FOCUS,
+            isCharging = false,
+            appSwitchCount5m = 0,
+            trigger = NeuralTrigger.AUTO_SIGNAL.name,
+            strictModeActive = false,
+            urgeIntensity = 1,
+            targetPackage = ""
+        )
+
+        val peakRisk = network.forward(lateNightPeak)
+        val calmRisk = network.forward(calmFocus)
+        assertTrue("Expected peakRisk ($peakRisk) >= 0.70", peakRisk >= 0.70f)
+        assertTrue("Expected calmRisk ($calmRisk) <= 0.15", calmRisk <= 0.15f)
+        assertTrue("Expected peakRisk >= threshold ($threshold) > calmRisk", peakRisk >= threshold && calmRisk < threshold)
+    }
 }
