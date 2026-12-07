@@ -2,7 +2,7 @@
     <string name="app_name">Access</string>
     <string name="accessibility_service_label">Access Scroll Shield</string>
     <string name="quick_tile_shield_label">Access Shield</string>
-    <string name="accessibility_service_description">Detects short-form video feeds (Reels, Shorts, TikTok, Spotlight) and infinite feeds outside your scheduled scroll windows so Access can gently step you back.</string>
+    <string name="accessibility_service_description">Monitors only the apps you enable on the Shield screen, strictly for short-form video (Reels, Shorts, Spotlight) so Access can gently step you back while keeping normal feeds, videos, and messages open.</string>
     <string name="nav_today">Today</string>
     <string name="nav_shield">Shield</string>
     <string name="nav_vault">Vault</string>

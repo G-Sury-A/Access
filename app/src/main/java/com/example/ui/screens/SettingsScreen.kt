@@ -575,8 +575,8 @@ fun SettingsScreen(
             },
             text = {
                 Text(
-                    text = "Access uses the Android Accessibility Service API strictly on-device to detect short-form video feeds (Reels, Shorts, Spotlight, TikTok, X, Reddit) inside supported social apps.\n\n" +
-                        "Access never reads passwords, messages, banking apps, or payment apps, and never transmits screen content off your device. Pause it in 1 tap anytime before opening payment apps.",
+                    text = "Access uses the Android Accessibility Service API strictly on-device and dynamically limits access ONLY to the specific apps you enable on the Shield page — solely to detect short-form video feeds (Reels, Shorts, Spotlight, TikTok, X, Reddit).\n\n" +
+                        "Regular feeds, Stories, DMs, long-form videos, passwords, banking, and unselected apps are never monitored or sent off your device. Pause it in 1 tap anytime.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.taupe
                 )

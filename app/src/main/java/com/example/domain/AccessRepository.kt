@@ -907,8 +907,7 @@ class AccessRepository(
         dao.upsertUserState(state.copy(strictModeEnabled = nextStrict))
         val rules = dao.getAppRulesSnapshot().map { rule ->
             rule.copy(
-                shieldEnabled = if (nextStrict) true else rule.shieldEnabled,
-                strictLockdown = nextStrict,
+                strictLockdown = if (rule.shieldEnabled) nextStrict else false,
                 updatedAtMs = System.currentTimeMillis()
             )
         }
@@ -927,8 +926,11 @@ class AccessRepository(
                 focusLockdownDurationMins = clamped
             )
         )
-        val rules = dao.getAppRulesSnapshot().map {
-            it.copy(shieldEnabled = true, strictLockdown = true, updatedAtMs = now)
+        val rules = dao.getAppRulesSnapshot().map { rule ->
+            rule.copy(
+                strictLockdown = if (rule.shieldEnabled) true else false,
+                updatedAtMs = now
+            )
         }
         dao.upsertAppRules(rules)
     }

@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         UrgeTelemetryEvent::class,
         NeuralModelSnapshot::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AccessDatabase : RoomDatabase() {
@@ -178,6 +178,17 @@ abstract class AccessDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE urge_telemetry_events ADD COLUMN patternStatus TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE urge_telemetry_events ADD COLUMN isOutOfPattern INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AccessDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -185,7 +196,7 @@ abstract class AccessDatabase : RoomDatabase() {
                     AccessDatabase::class.java,
                     "access_wellbeing.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

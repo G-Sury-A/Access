@@ -76,8 +76,12 @@ import com.example.data.local.NeuralMaturityStage
 import com.example.data.local.NeuralOutcome
 import com.example.data.local.NeuralTrigger
 import com.example.data.local.UrgeTelemetryEvent
+import com.example.neural.EmergingSurgeItem
 import com.example.neural.FeatureAttribution
+import com.example.neural.HourLiveStatus
+import com.example.neural.HourlyCurvePoint
 import com.example.neural.NeuralUiState
+import com.example.neural.PatternHourlyEngine
 import com.example.service.AccessHapticEngine
 import com.example.service.AccessSoundEngine
 import com.example.service.UsageStatsTracker
@@ -179,8 +183,35 @@ fun NeuralEngineScreen(
                 )
             }
 
-            // Airy Hero Risk Readout + Sliding Segment Switcher
+            // Airy Hero Risk Readout + Current-Hour Numerical Comparison + Sliding Segment Switcher
             item {
+                val currentSnap = neuralState.currentHourSnapshot
+                val currentHourLabel = PatternHourlyEngine.formatHourShort(
+                    currentSnap?.hour ?: Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                )
+                val statusColor = when (neuralState.currentHourStatus) {
+                    HourLiveStatus.OUT_OF_PATTERN_SURGE,
+                    HourLiveStatus.ACTIVE_HOUR_SURGE -> colors.terracotta
+                    HourLiveStatus.IN_PATTERN -> colors.copper
+                    HourLiveStatus.BELOW_PATTERN -> colors.sage
+                    HourLiveStatus.CALIBRATING -> colors.lavender
+                }
+                val statusPillText = when (neuralState.currentHourStatus) {
+                    HourLiveStatus.CALIBRATING -> "CALIBRATING • DAY ${neuralState.activeDaysObserved.coerceAtLeast(0)}/2"
+                    HourLiveStatus.BELOW_PATTERN -> if (currentSnap?.isPatternActive == true) "BELOW PATTERN" else "QUIET HOUR"
+                    HourLiveStatus.IN_PATTERN -> "WITHIN PATTERN"
+                    HourLiveStatus.OUT_OF_PATTERN_SURGE -> {
+                        val days = ((currentSnap?.surgeDaysCount ?: 0) + if (neuralState.currentLiveCount > 0) 1 else 0)
+                            .coerceIn(1, PatternHourlyEngine.PROMOTION_REQUIRED_DAYS)
+                        "OUT-OF-PATTERN SURGE • DAY $days/3"
+                    }
+                    HourLiveStatus.ACTIVE_HOUR_SURGE -> {
+                        val days = ((currentSnap?.escalationDaysCount ?: 0) + if (neuralState.currentLiveCount > 0) 1 else 0)
+                            .coerceIn(1, PatternHourlyEngine.ESCALATION_REQUIRED_DAYS)
+                        "ACTIVE-HOUR SURGE • DAY $days/3"
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -188,7 +219,7 @@ fun NeuralEngineScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "LIVE URGE RISK",
+                        text = "NOW ($currentHourLabel) • URGE LEVEL",
                         style = AccessMonoStyles.TelemetrySmall,
                         color = colors.taupe
                     )
@@ -199,6 +230,37 @@ fun NeuralEngineScreen(
                         color = riskColor,
                         modifier = Modifier.testTag("neural_hero_risk")
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Numerical comparison: Learned hourly base vs live current-hour input
+                    val baseRateText = PatternHourlyEngine.formatRate(neuralState.currentBaseCount)
+                    val liveCount = neuralState.currentLiveCount
+                    val deltaPct = neuralState.currentLiveDeltaPercent
+                    val liveUnit = if (liveCount == 1) "urge" else "urges"
+                    Text(
+                        text = "Base $baseRateText/hr (${neuralState.currentBaselinePercent}%) • This hour: $liveCount $liveUnit (+${deltaPct}%)",
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.espresso,
+                        modifier = Modifier.testTag("neural_hero_numerical_summary")
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Semantic HourLiveStatus badge
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(statusColor.copy(alpha = 0.14f))
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .testTag("neural_hour_status_pill")
+                    ) {
+                        Text(
+                            text = statusPillText,
+                            style = AccessMonoStyles.TelemetrySmall,
+                            color = statusColor
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Box(
@@ -288,15 +350,16 @@ fun NeuralEngineScreen(
                         }
                     }
 
-                    // Card 1: Interactive 24h Urge Forecast with watch-detent scrubbing
+                    // Card 1: Interactive 24h Urge Forecast with isolated current-hour live stem
                     item {
                         HourlyRiskCurveCard(
                             hourlyCurve = neuralState.hourlyRiskCurve,
+                            curvePoints = neuralState.hourlyCurvePoints,
                             threshold = neuralState.sensitivityThreshold
                         )
                     }
 
-                    // Card 2: Unified Live Guard & Context Card (replaces 2 separate verbose cards)
+                    // Card 2: Unified Live Guard & Context Card
                     item {
                         UnifiedGuardContextCard(
                             neuralState = neuralState,
@@ -310,6 +373,10 @@ fun NeuralEngineScreen(
                 NeuralSectionTab.PATTERNS -> {
                     item {
                         TelemetrySummaryStrip(events = neuralState.recentEvents)
+                    }
+
+                    item {
+                        EmergingSurgesCard(surges = neuralState.emergingSurges)
                     }
 
                     item {
@@ -433,13 +500,27 @@ private fun UsageBootstrapCalloutCard(
 @Composable
 private fun HourlyRiskCurveCard(
     hourlyCurve: List<Float>,
+    curvePoints: List<HourlyCurvePoint>,
     threshold: Float
 ) {
     val colors = AccessTokens.colors
-    val currentHour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+    val currentHour = curvePoints.firstOrNull { it.isCurrentHour }?.hour
+        ?: remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
     var selectedHour by remember { mutableIntStateOf(currentHour) }
-    val points = if (hourlyCurve.size == 24) hourlyCurve else List(24) { 0.15f }
-    val selectedRisk = ((points.getOrElse(selectedHour) { 0f }) * 100f).roundToInt()
+
+    val hasRichPoints = curvePoints.size == 24
+    val baselineFloats = remember(curvePoints, hourlyCurve) {
+        if (hasRichPoints) {
+            curvePoints.map { (it.baselinePercent / 100f).coerceIn(0f, 1f) }
+        } else if (hourlyCurve.size == 24) {
+            hourlyCurve
+        } else {
+            List(24) { 0.06f }
+        }
+    }
+    val selectedPoint = if (hasRichPoints) curvePoints[selectedHour] else null
+    val selectedDisplayPct = selectedPoint?.displayPercent
+        ?: ((baselineFloats.getOrElse(selectedHour) { 0.06f }) * 100f).roundToInt()
     val thresholdPct = (threshold * 100f).roundToInt()
 
     fun scrubToHour(idx: Int) {
@@ -456,23 +537,41 @@ private fun HourlyRiskCurveCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "24-Hour Forecast",
+                    text = "24-Hour Learned Pattern",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.espresso
                 )
+                val subtitle = if (selectedPoint != null) {
+                    val baseRate = PatternHourlyEngine.formatRate(selectedPoint.baseCount)
+                    val ctxText = selectedPoint.dominantContext?.shortLabel?.let { " • $it" } ?: ""
+                    if (selectedPoint.isCurrentHour && selectedPoint.liveCount > 0) {
+                        "Base $baseRate/hr (${selectedPoint.baselinePercent}%) • Now ${selectedPoint.liveCount} (+${selectedPoint.liveDeltaPercent}%)"
+                    } else if (selectedPoint.isPatternActive) {
+                        "Learned base $baseRate/hr$ctxText"
+                    } else if (selectedPoint.surgeCandidateDays > 0) {
+                        "Quiet base (6%) • Surge ${selectedPoint.surgeCandidateDays}/3d"
+                    } else {
+                        "Quiet hour • Resting floor 6%"
+                    }
+                } else {
+                    "Scrub hours • Alert threshold $thresholdPct%"
+                }
                 Text(
-                    text = "Scrub hours • Alert threshold $thresholdPct%",
+                    text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.taupe
+                    color = colors.taupe,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(
-                        if (selectedRisk >= thresholdPct) {
+                        if (selectedDisplayPct >= thresholdPct) {
                             colors.terracotta.copy(alpha = 0.16f)
                         } else {
                             colors.softSurface
@@ -481,17 +580,18 @@ private fun HourlyRiskCurveCard(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = String.format(Locale.US, "%02d:00 • %d%%", selectedHour, selectedRisk),
+                    text = "${PatternHourlyEngine.formatHourShort(selectedHour)} • $selectedDisplayPct%",
                     style = AccessMonoStyles.TelemetryMedium,
-                    color = if (selectedRisk >= thresholdPct) colors.terracotta else colors.espresso
+                    color = if (selectedDisplayPct >= thresholdPct) colors.terracotta else colors.espresso
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        val lineColor = colors.terracotta
-        val fillTop = colors.terracotta.copy(alpha = 0.24f)
+        val baselineLineColor = colors.lavender
+        val liveAccentColor = colors.terracotta
+        val fillTop = colors.lavender.copy(alpha = 0.24f)
         val fillBottom = Color.Transparent
         val markerRing = colors.card
         val gridColor = colors.stone.copy(alpha = 0.18f)
@@ -500,8 +600,8 @@ private fun HourlyRiskCurveCard(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(148.dp)
-                .pointerInput(points) {
+                .height(152.dp)
+                .pointerInput(baselineFloats) {
                     detectTapGestures { offset ->
                         val idx = ((offset.x / size.width.coerceAtLeast(1)) * 23f)
                             .roundToInt()
@@ -509,7 +609,7 @@ private fun HourlyRiskCurveCard(
                         scrubToHour(idx)
                     }
                 }
-                .pointerInput(points) {
+                .pointerInput(baselineFloats) {
                     detectHorizontalDragGestures { change, _ ->
                         val idx = ((change.position.x / size.width.coerceAtLeast(1)) * 23f)
                             .roundToInt()
@@ -520,7 +620,7 @@ private fun HourlyRiskCurveCard(
         ) {
             val w = size.width
             val h = size.height
-            val topPad = 12.dp.toPx()
+            val topPad = 14.dp.toPx()
             val bottomPad = 12.dp.toPx()
             val usableH = (h - topPad - bottomPad).coerceAtLeast(1f)
 
@@ -543,17 +643,18 @@ private fun HourlyRiskCurveCard(
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
             )
 
-            val coords = points.mapIndexed { idx, risk ->
+            // Plot pure learned baseline across all 24 hours (no neighbor bleed)
+            val baseCoords = baselineFloats.mapIndexed { idx, risk ->
                 val x = (idx / 23f) * w
                 val y = topPad + usableH * (1f - risk.coerceIn(0f, 1f))
                 Offset(x, y)
             }
 
             val linePath = Path().apply {
-                moveTo(coords.first().x, coords.first().y)
-                for (i in 0 until coords.lastIndex) {
-                    val p0 = coords[i]
-                    val p1 = coords[i + 1]
+                moveTo(baseCoords.first().x, baseCoords.first().y)
+                for (i in 0 until baseCoords.lastIndex) {
+                    val p0 = baseCoords[i]
+                    val p1 = baseCoords[i + 1]
                     val midX = (p0.x + p1.x) / 2f
                     cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
                 }
@@ -561,8 +662,8 @@ private fun HourlyRiskCurveCard(
 
             val areaPath = Path().apply {
                 addPath(linePath)
-                lineTo(coords.last().x, h - bottomPad)
-                lineTo(coords.first().x, h - bottomPad)
+                lineTo(baseCoords.last().x, h - bottomPad)
+                lineTo(baseCoords.first().x, h - bottomPad)
                 close()
             }
 
@@ -572,19 +673,51 @@ private fun HourlyRiskCurveCard(
             )
             drawPath(
                 path = linePath,
-                color = lineColor,
+                color = baselineLineColor,
                 style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
             )
 
-            val selPt = coords[selectedHour]
+            // Draw isolated live stem strictly at currentHour when liveDeltaPercent > 0
+            val nowPt = if (hasRichPoints) curvePoints[currentHour] else null
+            if (nowPt != null) {
+                val baseOffset = baseCoords[currentHour]
+                val liveY = topPad + usableH * (1f - (nowPt.displayPercent / 100f).coerceIn(0f, 1f))
+                val liveOffset = Offset(baseOffset.x, liveY)
+                if (nowPt.liveDeltaPercent > 0) {
+                    drawLine(
+                        color = liveAccentColor,
+                        start = baseOffset,
+                        end = liveOffset,
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(color = liveAccentColor.copy(alpha = 0.22f), radius = 9.dp.toPx(), center = liveOffset)
+                    drawCircle(color = markerRing, radius = 5.5.dp.toPx(), center = liveOffset)
+                    drawCircle(color = liveAccentColor, radius = 3.5.dp.toPx(), center = liveOffset)
+                }
+            }
+
+            // Selected scrub indicator
+            val selBasePt = baseCoords[selectedHour]
+            val selDisplayY = if (selectedPoint != null && selectedPoint.isCurrentHour && selectedPoint.liveDeltaPercent > 0) {
+                topPad + usableH * (1f - (selectedPoint.displayPercent / 100f).coerceIn(0f, 1f))
+            } else {
+                selBasePt.y
+            }
+            val selPt = Offset(selBasePt.x, selDisplayY)
+            val selDotColor = if (selectedPoint?.isCurrentHour == true && selectedPoint.liveDeltaPercent > 0) {
+                liveAccentColor
+            } else {
+                baselineLineColor
+            }
             drawLine(
-                color = lineColor.copy(alpha = 0.35f),
+                color = selDotColor.copy(alpha = 0.35f),
                 start = Offset(selPt.x, topPad),
                 end = Offset(selPt.x, h - bottomPad),
                 strokeWidth = 1.dp.toPx()
             )
             drawCircle(color = markerRing, radius = 6.dp.toPx(), center = selPt)
-            drawCircle(color = lineColor, radius = 4.dp.toPx(), center = selPt)
+            drawCircle(color = selDotColor, radius = 4.dp.toPx(), center = selPt)
         }
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -593,7 +726,7 @@ private fun HourlyRiskCurveCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            listOf("0h", "6h", "12h", "18h", "23h").forEach { label ->
+            listOf("12 AM", "6 AM", "12 PM", "6 PM", "11 PM").forEach { label ->
                 Text(
                     text = label,
                     style = AccessMonoStyles.TelemetrySmall,
@@ -650,18 +783,20 @@ private fun UnifiedGuardContextCard(
                     Text(
                         text = when {
                             neuralState.autoGuardPausedByUser -> "Auto-Guard Paused"
-                            neuralState.isReady -> "Autonomous Guard Armed"
-                            else -> "Self-Calibrating"
+                            neuralState.isCalibratingBaseline -> "Calibrating Hourly Rhythm"
+                            neuralState.isReady -> "Hourly Pattern Guard Armed"
+                            else -> "Learning Clock-Hour Counts"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.espresso
                     )
                     Text(
                         text = when {
-                            neuralState.autoGuardPausedByUser -> "Passive learning continues quietly"
-                            neuralState.isReady && strictModeActive -> "Pauses high-risk Reels & Shorts automatically"
-                            neuralState.isReady -> "Surfaces calm nudges in peak urge hours"
-                            else -> "${neuralState.eventCount} of 12 balanced signals collected"
+                            neuralState.autoGuardPausedByUser -> "Hourly consolidation continues quietly"
+                            neuralState.isCalibratingBaseline -> "Day ${neuralState.activeDaysObserved.coerceAtLeast(0)} of 2 • Baselines update at hour rollover"
+                            neuralState.isReady && strictModeActive -> "Pauses high-risk Reels & Shorts in peak hours"
+                            neuralState.isReady -> "Surfaces calm nudges when current hour climbs"
+                            else -> "Quarantines one-off spikes until 3 separate days"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.taupe,
@@ -719,11 +854,12 @@ private fun UnifiedGuardContextCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val activeHours = neuralState.hourlyCurvePoints.count { it.isPatternActive }
             Text(
-                text = if (neuralState.valAccuracy > 0f) {
-                    "Accuracy ${(neuralState.valAccuracy * 100f).roundToInt()}% • Zero-GPS"
+                text = if (activeHours > 0) {
+                    "$activeHours peak hour${if (activeHours == 1) "" else "s"} • 14d rolling memory • Zero-GPS"
                 } else {
-                    "Zero-GPS • Private on-device"
+                    "Zero-GPS • Per-hour consolidation"
                 },
                 style = AccessMonoStyles.TelemetrySmall,
                 color = colors.taupe
@@ -795,6 +931,74 @@ private fun CompactStatBento(
             style = MaterialTheme.typography.headlineMedium,
             color = if (accent) colors.terracotta else colors.espresso
         )
+    }
+}
+
+@Composable
+private fun EmergingSurgesCard(surges: List<EmergingSurgeItem>) {
+    val colors = AccessTokens.colors
+    BentoCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "EMERGING SURGES (14D WINDOW)",
+                style = AccessMonoStyles.TelemetrySmall,
+                color = colors.taupe
+            )
+            Text(
+                text = "${surges.size} TRACKED",
+                style = AccessMonoStyles.TelemetrySmall,
+                color = if (surges.isNotEmpty()) colors.terracotta else colors.sage
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        if (surges.isEmpty()) {
+            Text(
+                text = "No out-of-pattern surges pending. One-off spikes stay quarantined until they repeat across 3 separate days in the same clock hour.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.taupe
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                surges.take(5).forEach { surge ->
+                    val kindLabel = if (surge.isEscalation) "Escalation" else "New Window"
+                    val ctxText = surge.dominantContext?.shortLabel?.let { " • $it" } ?: ""
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${PatternHourlyEngine.formatHourShort(surge.hour)} • $kindLabel",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.espresso
+                            )
+                            Text(
+                                text = "~${PatternHourlyEngine.formatRate(surge.averageCount)} urges/hr$ctxText",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.taupe
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.terracotta.copy(alpha = 0.14f))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "DAY ${surge.distinctDays}/${surge.requiredDays}",
+                                style = AccessMonoStyles.TelemetrySmall,
+                                color = colors.terracotta
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1076,6 +1280,28 @@ private fun UrgeEventRow(
                                 style = AccessMonoStyles.TelemetrySmall,
                                 color = badgeColor
                             )
+                        }
+                        val patternBadge: Pair<String, Color>? = when (event.patternStatus) {
+                            HourLiveStatus.OUT_OF_PATTERN_SURGE.name -> "SURGE" to colors.terracotta
+                            HourLiveStatus.ACTIVE_HOUR_SURGE.name -> "ACTIVE SURGE" to colors.terracotta
+                            HourLiveStatus.IN_PATTERN.name -> "IN PATTERN" to colors.lavender
+                            HourLiveStatus.CALIBRATING.name -> "CALIBRATING" to colors.lavender
+                            "DEDUP_MERGED" -> "MERGED 5M" to colors.sage
+                            else -> if (event.isOutOfPattern) "SURGE" to colors.terracotta else null
+                        }
+                        if (patternBadge != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(patternBadge.second.copy(alpha = 0.12f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = patternBadge.first,
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = patternBadge.second
+                                )
+                            }
                         }
                     }
                     val moodSuffix = if (triggerEnum != null && triggerEnum != NeuralTrigger.AUTO_SIGNAL) {

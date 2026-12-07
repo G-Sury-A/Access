@@ -74,13 +74,15 @@ data class UrgeTelemetryEvent(
     val note: String = "",
     val contextState: String = NeuralContextState.MIDDAY_BREAK.name,
     val isCharging: Boolean = false,
-    val appSwitchCount5m: Int = 0
+    val appSwitchCount5m: Int = 0,
+    val patternStatus: String = "",
+    val isOutOfPattern: Boolean = false
 )
 
 @Entity(tableName = "neural_model_snapshots")
 data class NeuralModelSnapshot(
     @PrimaryKey val id: Int = 1,
-    val architecture: String = "MLP_24_16_8_1_AUTO",
+    val architecture: String = "PATTERN_HOURLY_V2",
     val weightsJson: String = "",
     val totalSamples: Int = 0,
     val positiveCount: Int = 0,

@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
@@ -22,11 +31,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -40,8 +62,9 @@ import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
 
 /**
- * Tactile in-app Impulse Borrow Pop-up Dialog matching the live Accessibility Overlay.
- * Offers 2m, 5m, 10m, or 15m passes at 2× Vault cost, or a primary "Stay Focused" return action.
+ * Tactile in-app Impulse Borrow Pop-up Dialog — exact visual twin of the live ShieldOverlayRenderer.
+ * Features smooth entrance lift, breathing terracotta shield crest, subtle ambient glow,
+ * 2× Vault borrow tiles, and mechanical haptic feedback.
  */
 @Composable
 fun ImpulseBorrowPopupDialog(
@@ -56,6 +79,39 @@ fun ImpulseBorrowPopupDialog(
     val borrowLocked = isStrictDayToday || isFocusLockdownActive
     val options = listOf(2, 5, 10, 15)
 
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        entered = true
+        AccessHapticEngine.lockEngaged()
+    }
+
+    val cardScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.93f,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "impulse_dialog_scale"
+    )
+    val cardAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "impulse_dialog_alpha"
+    )
+    val cardShiftPx by animateFloatAsState(
+        targetValue = if (entered) 0f else 48f,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "impulse_dialog_shift"
+    )
+
+    val pulseTransition = rememberInfiniteTransition(label = "shield_crest_pulse")
+    val pulse by pulseTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "shield_crest_pulse_val"
+    )
+
     Dialog(
         onDismissRequest = onDismissStayFocused,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -63,20 +119,39 @@ fun ImpulseBorrowPopupDialog(
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = colors.card,
-            shadowElevation = 16.dp,
+            shadowElevation = 18.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
+                .graphicsLayer {
+                    scaleX = cardScale
+                    scaleY = cardScale
+                    alpha = cardAlpha
+                    translationY = cardShiftPx
+                }
                 .then(
                     if (colors.isDark) {
                         Modifier.border(1.dp, colors.cardTopHighlight, RoundedCornerShape(28.dp))
                     } else {
-                        Modifier
+                        Modifier.border(1.dp, colors.canvas, RoundedCornerShape(28.dp))
                     }
                 )
                 .testTag("impulse_borrow_popup")
         ) {
-            Box {
+            Box(
+                modifier = Modifier.drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                colors.terracotta.copy(alpha = if (colors.isDark) 0.13f else 0.09f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.22f, size.height * 0.14f),
+                            radius = size.width * 0.65f
+                        )
+                    )
+                }
+            ) {
                 if (borrowLocked) {
                     PlusDotMatrixOverlay(
                         modifier = Modifier.matchParentSize(),
@@ -88,9 +163,9 @@ fun ImpulseBorrowPopupDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(22.dp)
+                        .padding(24.dp)
                 ) {
-                    // Top status pill
+                    // Top status pill + Vault balance telemetry
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -99,8 +174,8 @@ fun ImpulseBorrowPopupDialog(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(colors.terracotta.copy(alpha = 0.16f))
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .background(colors.terracotta.copy(alpha = 0.15f))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 text = when {
@@ -113,20 +188,77 @@ fun ImpulseBorrowPopupDialog(
                             )
                         }
                         Text(
-                            text = "VAULT: ${vaultBalanceMinutes}m",
+                            text = "VAULT: ${vaultBalanceMinutes}M",
                             style = AccessMonoStyles.TelemetrySmall,
                             color = colors.taupe
                         )
                     }
 
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // Breathing Access Shield Crest + Platform Title
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val terracotta = colors.terracotta
+                        val softSurface = colors.softSurface
+                        Canvas(modifier = Modifier.size(48.dp)) {
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val maxR = minOf(cx, cy)
+
+                            drawCircle(
+                                color = terracotta.copy(alpha = 0.10f + pulse * 0.12f),
+                                radius = maxR * (0.86f + pulse * 0.14f),
+                                center = Offset(cx, cy)
+                            )
+                            drawCircle(
+                                color = softSurface,
+                                radius = maxR * 0.74f,
+                                center = Offset(cx, cy)
+                            )
+                            val w = maxR * 0.44f
+                            val h = maxR * 0.50f
+                            val shieldPath = Path().apply {
+                                moveTo(cx, cy - h)
+                                lineTo(cx + w, cy - h * 0.56f)
+                                lineTo(cx + w * 0.92f, cy + h * 0.14f)
+                                quadraticTo(cx + w * 0.75f, cy + h * 0.72f, cx, cy + h)
+                                quadraticTo(cx - w * 0.75f, cy + h * 0.72f, cx - w * 0.92f, cy + h * 0.14f)
+                                lineTo(cx - w, cy - h * 0.56f)
+                                close()
+                            }
+                            drawPath(shieldPath, color = terracotta.copy(alpha = 0.16f))
+                            drawPath(
+                                path = shieldPath,
+                                color = terracotta,
+                                style = Stroke(
+                                    width = 2.1.dp.toPx(),
+                                    join = StrokeJoin.Round,
+                                    cap = StrokeCap.Round
+                                )
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(14.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "$platformName Paused",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = colors.espresso
+                            )
+                            Text(
+                                text = "ACCESS SCROLL SHIELD",
+                                style = AccessMonoStyles.TelemetrySmall,
+                                color = colors.taupe
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Text(
-                        text = "$platformName Paused",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.espresso
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = when {
                             isStrictDayToday ->
@@ -134,16 +266,15 @@ fun ImpulseBorrowPopupDialog(
                             isFocusLockdownActive ->
                                 "Focus Lockdown is active. Finish the session or cancel on Shield to unlock Vault access."
                             else ->
-                                "Window ended. Borrow up to 15m from your Vault at 2× cost, or return to focus."
+                                "Your scheduled window is closed. Borrow up to 15m from your Time Vault at 2× cost, or return to focus."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.taupe
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
                     if (!borrowLocked) {
-                        // 2×2 tactile borrow tiles (64dp+ height, spring press scale)
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             options.chunked(2).forEach { pair ->
                                 Row(
@@ -156,11 +287,9 @@ fun ImpulseBorrowPopupDialog(
                                         val tileInteraction = remember { MutableInteractionSource() }
                                         Surface(
                                             onClick = {
+                                                AccessHapticEngine.softError()
                                                 if (affordable) {
-                                                    AccessHapticEngine.softError()
                                                     onBorrowMinutes(mins)
-                                                } else {
-                                                    AccessHapticEngine.softError()
                                                 }
                                             },
                                             interactionSource = tileInteraction,
@@ -168,14 +297,14 @@ fun ImpulseBorrowPopupDialog(
                                             color = colors.softSurface,
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .heightIn(min = 64.dp)
-                                                .alpha(if (affordable) 1f else 0.44f)
+                                                .heightIn(min = 66.dp)
+                                                .alpha(if (affordable) 1f else 0.42f)
                                                 .tactilePressScale(tileInteraction)
                                                 .then(
                                                     if (affordable) {
                                                         Modifier.border(
                                                             1.dp,
-                                                            colors.terracotta.copy(alpha = 0.45f),
+                                                            colors.terracotta.copy(alpha = 0.46f),
                                                             RoundedCornerShape(18.dp)
                                                         )
                                                     } else {
@@ -198,7 +327,7 @@ fun ImpulseBorrowPopupDialog(
                                                 )
                                                 Spacer(modifier = Modifier.height(2.dp))
                                                 Text(
-                                                    text = "−${cost}m VAULT",
+                                                    text = "−${cost}M VAULT",
                                                     style = AccessMonoStyles.TelemetrySmall,
                                                     color = if (affordable) colors.terracotta else colors.taupe
                                                 )
@@ -243,7 +372,6 @@ fun ImpulseBorrowPopupDialog(
 
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    // Primary calm escape button with firm lock-in haptic
                     AccessPrimaryPillButton(
                         text = "Stay Focused",
                         icon = Icons.Rounded.Shield,

@@ -96,12 +96,12 @@ object AccessWidgetSnapshotLoader {
 
         val (riskPct, curve, topDriver) = try {
             neuralRepo.ensureNetworkLoaded()
-            val liveRisk = (neuralRepo.predictCurrentRisk() * 100f).toInt().coerceIn(0, 99)
+            val liveRisk = (neuralRepo.predictCurrentRisk() * 100f).toInt().coerceIn(6, 95)
             val curve24 = neuralRepo.get24HourRiskCurve()
             val topAttr = neuralRepo.getFeatureAttributions(1).firstOrNull()?.featureName ?: "Building baseline"
             Triple(liveRisk, curve24, topAttr)
         } catch (_: Exception) {
-            Triple(18, List(24) { 0.22f }, "Building baseline")
+            Triple(6, List(24) { 0.06f }, "Building baseline")
         }
 
         AccessWidgetSnapshot(

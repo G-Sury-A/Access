@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,10 +34,13 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,15 +48,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.local.PlatformCategory
+import com.example.data.local.MonitoredAppRuleEntity
 import com.example.domain.AccessRepository
 import com.example.service.AccessHapticEngine
 import com.example.service.AccessSoundEngine
@@ -65,6 +73,7 @@ import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
 import com.example.viewmodel.AccessUiState
+import kotlinx.coroutines.launch
 
 @Composable
 fun ShieldControlScreen(
@@ -89,6 +98,7 @@ fun ShieldControlScreen(
 
     val rules = state.appRules
     val pagerState = rememberPagerState(pageCount = { rules.size.coerceAtLeast(1) })
+    val coroutineScope = rememberCoroutineScope()
     val activeRule = rules.getOrNull(pagerState.currentPage)
     val lockdownActive = state.isFocusLockdownActive
     val remainingSec = state.focusLockdownRemainingSeconds
@@ -330,7 +340,7 @@ fun ShieldControlScreen(
                                 .aspectRatio(1.22f)
                         )
 
-                        val isLocked = rule.strictLockdown || lockdownActive || state.isStrictDayToday
+                        val isLocked = rule.shieldEnabled && (rule.strictLockdown || lockdownActive || state.isStrictDayToday)
                         val pillBg = if (isLocked) colors.matteBlack else colors.frostedPill
                         val pillFg = if (isLocked) colors.onMatteBlack else colors.espresso
                         val dotColor = when {
@@ -339,11 +349,11 @@ fun ShieldControlScreen(
                             else -> colors.stone
                         }
                         val statusWord = when {
+                            !rule.shieldEnabled -> "Paused"
                             state.isStrictDayToday -> "Strict Day"
                             lockdownActive -> "Focus Lock"
                             rule.strictLockdown -> "Lockdown"
-                            rule.shieldEnabled -> "Guarded"
-                            else -> "Paused"
+                            else -> "Guarded"
                         }
 
                         Surface(
@@ -404,9 +414,10 @@ fun ShieldControlScreen(
             if (activeRule != null) {
                 Spacer(modifier = Modifier.height(18.dp))
                 Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    val activeLocked = activeRule.shieldEnabled && activeRule.strictLockdown
                     BentoCard(
                         modifier = Modifier.fillMaxWidth(),
-                        showDotMatrix = activeRule.strictLockdown || lockdownActive || state.isStrictDayToday
+                        showDotMatrix = activeRule.shieldEnabled && (activeRule.strictLockdown || lockdownActive || state.isStrictDayToday)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -423,20 +434,24 @@ fun ShieldControlScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "${if (activeRule.category == PlatformCategory.SHORT_FORM.name) "SHORT-FORM" else "FEED"} • ${activeRule.blockedCount} BLOCKED",
+                                    text = if (activeRule.shieldEnabled) {
+                                        "${shortFormScopeTag(activeRule.packageName)} • ${activeRule.blockedCount} BLOCKED"
+                                    } else {
+                                        "ACCESSIBILITY OFF • EXCLUDED"
+                                    },
                                     style = AccessMonoStyles.TelemetrySmall,
-                                    color = colors.taupe
+                                    color = if (activeRule.shieldEnabled) colors.taupe else colors.stone
                                 )
                             }
 
                             Spacer(modifier = Modifier.width(8.dp))
 
                             AccessSecondaryPillButton(
-                                text = if (activeRule.strictLockdown) "Locked" else "Lockdown",
+                                text = if (activeLocked) "Locked" else "Lockdown",
                                 icon = Icons.Rounded.Lock,
-                                active = activeRule.strictLockdown,
-                                containerColor = if (activeRule.strictLockdown) colors.matteBlack else colors.softSurface,
-                                contentColor = if (activeRule.strictLockdown) colors.onMatteBlack else colors.espresso,
+                                active = activeLocked,
+                                containerColor = if (activeLocked) colors.matteBlack else colors.softSurface,
+                                contentColor = if (activeLocked) colors.onMatteBlack else colors.espresso,
                                 playHaptic = false,
                                 onClick = { onTogglePlatformLockdown(activeRule.packageName) },
                                 testTag = "platform_lockdown_toggle"
@@ -470,6 +485,23 @@ fun ShieldControlScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Dynamic Accessibility App Scope Selector
+            if (rules.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    MonitoredAppsScopeCard(
+                        rules = rules,
+                        selectedPageIndex = pagerState.currentPage,
+                        onSelectApp = { index ->
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(index)
+                            }
+                        },
+                        onToggleApp = onTogglePlatformShield
+                    )
                 }
             }
         }
@@ -509,6 +541,194 @@ fun ShieldControlScreen(
             )
         }
     }
+}
+
+@Composable
+private fun MonitoredAppsScopeCard(
+    rules: List<MonitoredAppRuleEntity>,
+    selectedPageIndex: Int,
+    onSelectApp: (Int) -> Unit,
+    onToggleApp: (String) -> Unit
+) {
+    val colors = AccessTokens.colors
+    val enabledCount = rules.count { it.shieldEnabled }
+
+    BentoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("shield_app_scope_card"),
+        showDotMatrix = false
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "ACCESSIBILITY APP ACCESS",
+                    style = AccessMonoStyles.TelemetrySmall,
+                    color = colors.terracotta
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Choose apps to block",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.espresso
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (enabledCount > 0) colors.softSurface else colors.stone.copy(alpha = 0.2f)
+            ) {
+                Text(
+                    text = "$enabledCount OF ${rules.size} ACTIVE",
+                    style = AccessMonoStyles.TelemetrySmall,
+                    color = if (enabledCount > 0) colors.espresso else colors.taupe,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = "Accessibility access is dynamically scoped to ONLY the enabled apps below, strictly for Reels, Shorts & short-form video.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.taupe
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        rules.forEachIndexed { idx, rule ->
+            if (idx > 0) {
+                HorizontalDivider(
+                    color = colors.stone.copy(alpha = 0.25f),
+                    thickness = 0.75.dp
+                )
+            }
+
+            val isFocused = idx == selectedPageIndex
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable {
+                        AccessHapticEngine.tapLight()
+                        onSelectApp(idx)
+                    }
+                    .padding(vertical = 10.dp)
+                    .testTag("shield_scope_row_${rule.shortCode.lowercase()}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (rule.shieldEnabled) colors.matteBlack else colors.softSurface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = rule.shortCode,
+                        style = AccessMonoStyles.TelemetrySmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (rule.shieldEnabled) colors.onMatteBlack else colors.taupe
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = rule.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.espresso,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isFocused) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.terracotta)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
+                        text = if (rule.shieldEnabled) {
+                            shortFormScopeCaption(rule.packageName)
+                        } else {
+                            "No Accessibility access • Excluded"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (rule.shieldEnabled) colors.taupe else colors.stone,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Switch(
+                    checked = rule.shieldEnabled,
+                    onCheckedChange = { onToggleApp(rule.packageName) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.onTerracotta,
+                        checkedTrackColor = colors.terracotta,
+                        uncheckedThumbColor = colors.taupe,
+                        uncheckedTrackColor = colors.softSurface,
+                        uncheckedBorderColor = colors.stone.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .semantics {
+                            contentDescription = "Toggle Accessibility blocking for ${rule.displayName}"
+                        }
+                        .testTag("shield_scope_switch_${rule.shortCode.lowercase()}")
+                )
+            }
+        }
+
+        if (enabledCount == 0) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.softSurface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "No apps enabled — Accessibility monitoring is completely idle.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.taupe,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun shortFormScopeTag(packageName: String): String = when (packageName) {
+    "com.instagram.android" -> "REELS ONLY"
+    "com.google.android.youtube" -> "SHORTS ONLY"
+    "com.zhiliaoapp.musically" -> "SHORT FEED"
+    "com.facebook.katana" -> "REELS ONLY"
+    "com.snapchat.android" -> "SPOTLIGHT ONLY"
+    "com.twitter.android" -> "VIDEO FEED"
+    "com.reddit.frontpage" -> "WATCH FEED"
+    else -> "SHORT-FORM"
+}
+
+private fun shortFormScopeCaption(packageName: String): String = when (packageName) {
+    "com.instagram.android" -> "Reels only • Feed, Stories & DMs open"
+    "com.google.android.youtube" -> "Shorts only • Regular videos stay open"
+    "com.zhiliaoapp.musically" -> "For You & Following short video feed"
+    "com.facebook.katana" -> "Reels player only • News Feed stays open"
+    "com.snapchat.android" -> "Spotlight only • Chats & Snaps stay open"
+    "com.twitter.android" -> "Immersive short video feed only"
+    "com.reddit.frontpage" -> "Watch short-video feed only"
+    else -> "Short-form video feeds only"
 }
 
 fun formatCountdownClock(totalSeconds: Long): String {

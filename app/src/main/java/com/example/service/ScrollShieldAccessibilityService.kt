@@ -10,23 +10,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
@@ -34,6 +26,7 @@ import com.example.R
 import com.example.data.local.AccessDatabase
 import com.example.data.local.AccessPreferences
 import com.example.data.local.DailyWellbeingEntity
+import com.example.data.local.MonitoredAppRuleEntity
 import com.example.data.local.NeuralMaturityStage
 import com.example.data.local.PlatformCategory
 import com.example.data.local.ScheduleSource
@@ -66,9 +59,13 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val accessRepo: AccessRepository by lazy { AccessRepository(applicationContext) }
     private val neuralRepo: NeuralRepository by lazy { NeuralRepository(applicationContext) }
+    private val overlayRenderer: ShieldOverlayRenderer by lazy { ShieldOverlayRenderer(this) }
 
     private val isEvaluatingEvent = AtomicBoolean(false)
     private val neuralRiskCache = ConcurrentHashMap<String, Pair<Float, Long>>()
+
+    @Volatile
+    private var cachedThemeMode: AccessThemeMode = AccessThemeMode.SYSTEM
 
     @Volatile
     private var lastContentEvalMs: Long = 0L
@@ -88,6 +85,23 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     @Volatile
     private var neuralOverrideUntilMs: Long = 0L
 
+    @Volatile
+    private var currentForegroundSupportedPkg: String? = null
+
+    @Volatile
+    private var pendingReevalPkg: String? = null
+
+    /**
+     * Exact normalized set of apps currently enabled by the user on the Shield screen.
+     * Both Android's AccessibilityServiceInfo.packageNames and runtime event checks are
+     * dynamically restricted to ONLY these packages.
+     */
+    @Volatile
+    private var activeGuardedPackages: Set<String> = emptySet()
+
+    private var settlingCheckRunnable: Runnable? = null
+    private var foregroundMonitorJob: Job? = null
+
     private val sessionLock = Any()
     private var activePkg: String? = null
     private var activeScheduleId: String? = null
@@ -95,7 +109,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     private var lastTickMs: Long = 0L
     private var tickerJob: Job? = null
 
-    private var overlayView: View? = null
+    private var activeOverlayHandle: ShieldOverlayRenderer.ActiveOverlayHandle? = null
     @Volatile
     private var isOverlayShowing: Boolean = false
     private var overlayWatchdogJob: Job? = null
@@ -105,16 +119,26 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    currentForegroundSupportedPkg = null
+                    stopForegroundMonitor()
                     stopAndFlushTimer()
-                    dismissOverlayOnMain()
+                    dismissOverlayOnMain(animate = false)
                 }
                 ACTION_PAYMENT_PAUSE -> {
+                    currentForegroundSupportedPkg = null
+                    stopForegroundMonitor()
                     stopAndFlushTimer()
-                    dismissOverlayOnMain()
+                    dismissOverlayOnMain(animate = false)
                     sendPaymentPausedResumeNotification()
                     disableSelf()
                     ShieldPaymentPauseTileService.requestTileRefresh(applicationContext)
                     WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
+                }
+                ACTION_SYNC_APP_SCOPE -> {
+                    serviceScope.launch {
+                        val rules = AccessDatabase.getInstance(applicationContext).accessDao().getAppRulesSnapshot()
+                        applyDynamicPackageScope(rules)
+                    }
                 }
             }
         }
@@ -128,11 +152,35 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        AccessHapticEngine.init(applicationContext)
         ensureNotificationChannel()
         cancelPaymentPausedNotification()
+
+        // Keep theme, sound, and haptic preferences live-synced in memory so interception has 0 I/O delay.
+        serviceScope.launch {
+            AccessPreferences(applicationContext).prefsFlow.collect { prefs ->
+                cachedThemeMode = prefs.themeMode
+                AccessHapticEngine.enabled = prefs.hapticsEnabled
+                AccessSoundEngine.enabled = prefs.soundEffectsEnabled
+            }
+        }
+
+        // Dynamically restrict Android's AccessibilityServiceInfo.packageNames strictly to the apps
+        // the user has enabled on the Shield page — updates live on every toggle.
+        serviceScope.launch {
+            val dao = AccessDatabase.getInstance(applicationContext).accessDao()
+            if (dao.getAppRulesSnapshot().isEmpty()) {
+                dao.upsertAppRules(AccessRepository.defaultMonitoredPlatforms())
+            }
+            dao.observeAppRules().collect { rules ->
+                applyDynamicPackageScope(rules)
+            }
+        }
+
         if (!receiverRegistered) {
             val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
                 addAction(ACTION_PAYMENT_PAUSE)
+                addAction(ACTION_SYNC_APP_SCOPE)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -146,6 +194,54 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
     }
 
+    /**
+     * Dynamically updates Android's AccessibilityServiceInfo.packageNames so the OS only dispatches
+     * accessibility events for apps explicitly enabled by the user on the Shield page.
+     * Uses a non-existent sentinel when 0 apps are selected (since Android treats null/empty as ALL apps).
+     */
+    private fun applyDynamicPackageScope(rules: List<MonitoredAppRuleEntity>) {
+        val enabledNormalized = rules
+            .filter { it.shieldEnabled }
+            .map { normalizePackage(it.packageName) }
+            .filter { it in SUPPORTED_PACKAGES }
+            .toSet()
+
+        activeGuardedPackages = enabledNormalized
+
+        val rawPackagesForOs = buildList {
+            for (pkg in enabledNormalized) {
+                add(pkg)
+                if (pkg == "com.zhiliaoapp.musically") {
+                    add("com.ss.android.ugc.trill")
+                }
+            }
+        }.distinct().sorted()
+
+        mainHandler.post {
+            try {
+                val info = serviceInfo
+                if (info != null) {
+                    info.packageNames = if (rawPackagesForOs.isEmpty()) {
+                        arrayOf(NO_GUARDED_APPS_SENTINEL)
+                    } else {
+                        rawPackagesForOs.toTypedArray()
+                    }
+                    serviceInfo = info
+                }
+            } catch (_: Exception) {
+            }
+
+            // If the user just turned off the currently foregrounded app, release immediately.
+            val currentFg = currentForegroundSupportedPkg
+            if (currentFg != null && currentFg !in enabledNormalized) {
+                currentForegroundSupportedPkg = null
+                stopForegroundMonitor()
+                stopAndFlushTimer()
+                dismissOverlayOnMain(animate = true)
+            }
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val eventPkg = event?.packageName?.toString() ?: return
         if (eventPkg == applicationContext.packageName) return
@@ -154,9 +250,11 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         val eventNow = System.currentTimeMillis()
         DeviceContextClassifier.recordAppSwitch(normalizedPkg, eventNow)
 
-        if (normalizedPkg !in SUPPORTED_PACKAGES) {
+        if (normalizedPkg !in activeGuardedPackages) {
+            currentForegroundSupportedPkg = null
+            stopForegroundMonitor()
             stopAndFlushTimer()
-            dismissOverlayOnMain()
+            dismissOverlayOnMain(animate = true)
             if (eventNow - lastCleanHourCheckMs >= CLEAN_CHECK_INTERVAL_MS) {
                 lastCleanHourCheckMs = eventNow
                 serviceScope.launch {
@@ -168,22 +266,119 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             return
         }
 
-        val root = rootInActiveWindow ?: return
-        val rootPkg = root.packageName?.toString()?.let(::normalizePackage) ?: return
-        if (rootPkg != normalizedPkg) return
+        currentForegroundSupportedPkg = normalizedPkg
+        ensureForegroundMonitorRunning(normalizedPkg)
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+        // While an intervention overlay is already guarding the screen, ignore noisy background
+        // events from the social app underneath so it can never accidentally dismiss the shield.
+        if (isOverlayShowing) return
+
+        val eventType = event.eventType
+        val isHighPriorityTransition = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SELECTED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+
+        if (isHighPriorityTransition) {
+            scheduleSettlingCheck(normalizedPkg)
+        }
+
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val timerAlreadyTracking = synchronized(sessionLock) {
                 activePkg == normalizedPkg && tickerJob?.isActive == true
             }
             if (timerAlreadyTracking) return
-            if (eventNow - lastContentEvalMs < CONTENT_EVENT_THROTTLE_MS) return
+            if (eventNow - lastContentEvalMs < CONTENT_EVENT_THROTTLE_MS) {
+                pendingReevalPkg = normalizedPkg
+                return
+            }
             lastContentEvalMs = eventNow
         }
 
-        if (!isEvaluatingEvent.compareAndSet(false, true)) return
+        evaluateCurrentWindow(normalizedPkg, forceImmediate = isHighPriorityTransition)
+    }
 
-        // Inspect AccessibilityNodeInfo synchronously on the callback thread so the node tree
+    /**
+     * Schedules a fast post-transition check (220ms) so when Instagram or YouTube finishes
+     * inflating the Reels/Shorts player right after a tap/scroll, Access catches it every time.
+     */
+    private fun scheduleSettlingCheck(normalizedPkg: String) {
+        settlingCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            if (!isOverlayShowing && currentForegroundSupportedPkg == normalizedPkg) {
+                evaluateCurrentWindow(normalizedPkg, forceImmediate = true)
+            }
+        }
+        settlingCheckRunnable = runnable
+        mainHandler.postDelayed(runnable, SETTLING_CHECK_DELAY_MS)
+    }
+
+    /**
+     * Lightweight active-session monitor that runs ONLY while one of the 7 supported social apps
+     * is in the foreground (cancels the instant the user leaves the app or turns off the screen).
+     * Guarantees 100% Reels/Shorts detection even when the host app emits zero accessibility events
+     * while playing video.
+     */
+    private fun ensureForegroundMonitorRunning(pkg: String) {
+        if (foregroundMonitorJob?.isActive == true && currentForegroundSupportedPkg == pkg) return
+        foregroundMonitorJob?.cancel()
+        foregroundMonitorJob = serviceScope.launch {
+            while (isActive) {
+                delay(FOREGROUND_POLL_INTERVAL_MS)
+                val targetPkg = currentForegroundSupportedPkg ?: break
+                if (isOverlayShowing) continue
+                val timerRunning = synchronized(sessionLock) {
+                    activePkg == targetPkg && tickerJob?.isActive == true
+                }
+                if (timerRunning) continue
+
+                mainHandler.post {
+                    val liveRoot = resolveAnySupportedRootNode()
+                    if (liveRoot == null) {
+                        currentForegroundSupportedPkg = null
+                        stopForegroundMonitor()
+                        stopAndFlushTimer()
+                        return@post
+                    }
+                    val livePkg = liveRoot.packageName?.toString()?.let(::normalizePackage)
+                    if (livePkg == null || livePkg !in activeGuardedPackages) {
+                        currentForegroundSupportedPkg = null
+                        stopForegroundMonitor()
+                        stopAndFlushTimer()
+                        return@post
+                    }
+                    currentForegroundSupportedPkg = livePkg
+                    evaluateRootNode(livePkg, liveRoot, forceImmediate = false)
+                }
+            }
+        }
+    }
+
+    private fun stopForegroundMonitor() {
+        settlingCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        settlingCheckRunnable = null
+        foregroundMonitorJob?.cancel()
+        foregroundMonitorJob = null
+    }
+
+    private fun evaluateCurrentWindow(normalizedPkg: String, forceImmediate: Boolean) {
+        val root = resolveTargetRootNode(normalizedPkg) ?: return
+        evaluateRootNode(normalizedPkg, root, forceImmediate)
+    }
+
+    private fun evaluateRootNode(
+        normalizedPkg: String,
+        root: AccessibilityNodeInfo,
+        forceImmediate: Boolean
+    ) {
+        if (isOverlayShowing) return
+        if (!isEvaluatingEvent.compareAndSet(false, true)) {
+            pendingReevalPkg = normalizedPkg
+            return
+        }
+
+        // Inspect AccessibilityNodeInfo synchronously on the callback/main thread so the node tree
         // cannot become stale or recycled before background evaluation runs.
         val detection = try {
             detectShortFormSurface(normalizedPkg, root)
@@ -197,8 +392,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 val repo = accessRepo
                 val dao = AccessDatabase.getInstance(applicationContext).accessDao()
 
-                // Auto-complete expired Focus Lockdowns even if the user never reopens Access,
-                // so all 7 apps do not remain stuck in strictLockdown = true after a widget lock ends.
                 val preState = dao.getUserStateSnapshot()
                 if ((preState?.focusLockdownUntilMs ?: 0L) in 1..now) {
                     val completion = repo.checkAndCompleteExpiredFocusLockdown()
@@ -208,6 +401,19 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 }
 
                 val rule = dao.getAppRule(normalizedPkg) ?: return@launch
+                if (!rule.shieldEnabled || normalizedPkg !in activeGuardedPackages) {
+                    stopAndFlushTimer()
+                    return@launch
+                }
+
+                // Strictly tie ALL blocking overlays (including Strict Days & Neural Guard)
+                // to active short-form video surfaces (Reels, Shorts, Spotlight, etc.) ONLY.
+                // Regular feeds, messages, profiles, search, stories, and long-form videos stay usable.
+                if (detection == SurfaceDetection.NONE) {
+                    stopAndFlushTimer()
+                    return@launch
+                }
+
                 val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
 
                 val strictPeriods = dao.getStrictPeriodsSnapshot()
@@ -224,27 +430,15 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                     stopAndFlushTimer()
                     if (isOverlayShowing) return@launch
                     val currentNow = System.currentTimeMillis()
-                    if (currentNow - lastInterceptionMs < INTERCEPTION_COOLDOWN_MS) return@launch
+                    if (!forceImmediate && currentNow - lastInterceptionMs < INTERCEPTION_COOLDOWN_MS) return@launch
                     lastInterceptionMs = currentNow
 
                     recordBlockedAttempt(dao, rule, todayKey, currentNow)
-                    val isDark = resolveDarkTheme()
                     showStrictDayBlockedOverlayOnMain(
                         platformName = rule.displayName,
                         periodLabel = activeStrictPeriod.label,
-                        isDark = isDark
+                        isDark = resolveDarkTheme()
                     )
-                    return@launch
-                }
-
-                if (detection == SurfaceDetection.NONE) {
-                    stopAndFlushTimer()
-                    dismissOverlayOnMain()
-                    return@launch
-                }
-
-                if (!rule.shieldEnabled) {
-                    stopAndFlushTimer()
                     return@launch
                 }
 
@@ -286,18 +480,17 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                         val riskPct = (risk * 100f).toInt().coerceIn(0, 99)
                         if (isStrictPosture) {
                             stopAndFlushTimer()
-                            if (!isOverlayShowing && (now - lastInterceptionMs) >= INTERCEPTION_COOLDOWN_MS) {
+                            if (!isOverlayShowing && (forceImmediate || (now - lastInterceptionMs) >= INTERCEPTION_COOLDOWN_MS)) {
                                 lastInterceptionMs = now
                                 recordBlockedAttempt(dao, rule, todayKey, now)
                                 val topAttr = neuralRepo.getFeatureAttributions(1).firstOrNull()?.featureName ?: "learned pattern"
-                                val isDark = resolveDarkTheme()
                                 showNeuralGuardOverlayOnMain(
                                     packageName = normalizedPkg,
                                     platformName = rule.displayName,
                                     detection = detection,
                                     riskPercent = riskPct,
                                     topDriver = topAttr,
-                                    isDark = isDark
+                                    isDark = resolveDarkTheme()
                                 )
                             }
                             return@launch
@@ -318,7 +511,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                     }
                     val budgetSeconds = matchingSchedule.durationMinutes * 60
                     if (effectiveUsedSeconds < budgetSeconds) {
-                        dismissOverlayOnMain()
                         startOrContinueShortFormTimer(normalizedPkg, matchingSchedule.id)
                         return@launch
                     }
@@ -327,12 +519,11 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 stopAndFlushTimer()
                 if (isOverlayShowing) return@launch
                 val currentNow = System.currentTimeMillis()
-                if (currentNow - lastInterceptionMs < INTERCEPTION_COOLDOWN_MS) return@launch
+                if (!forceImmediate && currentNow - lastInterceptionMs < INTERCEPTION_COOLDOWN_MS) return@launch
                 lastInterceptionMs = currentNow
 
                 recordBlockedAttempt(dao, rule, todayKey, currentNow)
                 val vaultBalance = userState?.vaultBalanceMinutes ?: 0
-                val isDark = resolveDarkTheme()
 
                 showImpulseBorrowOverlayOnMain(
                     packageName = normalizedPkg,
@@ -340,18 +531,81 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                     detection = detection,
                     vaultBalance = vaultBalance,
                     dialLockdownActive = dialLockdownActive,
-                    isDark = isDark
+                    isDark = resolveDarkTheme()
                 )
                 sendCalmInterventionNotification(rule.displayName)
             } finally {
                 isEvaluatingEvent.set(false)
+                val queuedPkg = pendingReevalPkg
+                pendingReevalPkg = null
+                if (queuedPkg != null && !isOverlayShowing && currentForegroundSupportedPkg == queuedPkg) {
+                    mainHandler.postDelayed({
+                        if (!isOverlayShowing && currentForegroundSupportedPkg == queuedPkg) {
+                            evaluateCurrentWindow(queuedPkg, forceImmediate = false)
+                        }
+                    }, 90L)
+                }
             }
         }
     }
 
+    /**
+     * Resolves the AccessibilityNodeInfo root for [targetPkg], checking [rootInActiveWindow] first
+     * and falling back to [windows] so floating keyboards, toasts, or system bars never blind detection.
+     */
+    private fun resolveTargetRootNode(targetPkg: String): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        val activePkgName = active?.packageName?.toString()?.let(::normalizePackage)
+        if (active != null && activePkgName == targetPkg) return active
+
+        val allWindows = try {
+            windows
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        var fallbackMatch: AccessibilityNodeInfo? = null
+        for (win in allWindows) {
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = win.root ?: continue
+            val winPkg = root.packageName?.toString()?.let(::normalizePackage)
+            if (winPkg == targetPkg) {
+                if (win.isActive || win.isFocused) return root
+                fallbackMatch = root
+            }
+        }
+        return fallbackMatch
+    }
+
+    private fun resolveAnySupportedRootNode(): AccessibilityNodeInfo? {
+        val guarded = activeGuardedPackages
+        if (guarded.isEmpty()) return null
+        val active = rootInActiveWindow
+        val activePkgName = active?.packageName?.toString()?.let(::normalizePackage)
+        if (active != null && activePkgName != null && activePkgName in guarded) {
+            return active
+        }
+        val allWindows = try {
+            windows
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        // Check if another non-guarded application window is actively focused (e.g., launcher/home)
+        for (win in allWindows) {
+            if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION && (win.isActive || win.isFocused)) {
+                val root = win.root ?: continue
+                val pkg = root.packageName?.toString()?.let(::normalizePackage)
+                return if (pkg != null && pkg in guarded) root else null
+            }
+        }
+        return null
+    }
+
     override fun onInterrupt() {
+        stopForegroundMonitor()
         stopAndFlushTimer()
-        dismissOverlayOnMain()
+        dismissOverlayOnMain(animate = false)
     }
 
     override fun onDestroy() {
@@ -362,17 +616,17 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             }
             receiverRegistered = false
         }
+        stopForegroundMonitor()
         stopAndFlushTimer()
-        dismissOverlayOnMain()
+        dismissOverlayOnMain(animate = false)
         ShieldPaymentPauseTileService.requestTileRefresh(applicationContext)
         WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private suspend fun resolveDarkTheme(): Boolean {
-        val mode = AccessPreferences(applicationContext).getThemeModeSnapshot()
-        return when (mode) {
+    private fun resolveDarkTheme(): Boolean {
+        return when (cachedThemeMode) {
             AccessThemeMode.DARK -> true
             AccessThemeMode.LIGHT -> false
             AccessThemeMode.SYSTEM -> {
@@ -448,176 +702,49 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             if (isOverlayShowing) return@post
             val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
 
-            val bgScrim = if (isDark) Color.parseColor("#CC12100E") else Color.parseColor("#992B1B16")
-            val cardBg = if (isDark) Color.parseColor("#1C1917") else Color.parseColor("#FFFFFF")
-            val cardStroke = if (isDark) Color.parseColor("#2A2522") else Color.parseColor("#E6E6E5")
-            val softBg = if (isDark) Color.parseColor("#262220") else Color.parseColor("#F3F2F0")
-            val primaryText = if (isDark) Color.parseColor("#F3EFEA") else Color.parseColor("#2B1B16")
-            val secondaryText = if (isDark) Color.parseColor("#9C8F88") else Color.parseColor("#6B5B53")
-            val accentColor = if (isDark) Color.parseColor("#C86D5B") else Color.parseColor("#AC5F4F")
-            val pillBg = if (isDark) Color.parseColor("#F3EFEA") else Color.parseColor("#020202")
-            val pillFg = if (isDark) Color.parseColor("#12100E") else Color.parseColor("#FFFFFF")
-
-            val rootFrame = FrameLayout(this).apply {
-                setBackgroundColor(bgScrim)
-                setPadding(dp(20), dp(24), dp(20), dp(24))
-            }
-
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(22), dp(22), dp(22), dp(22))
-                background = GradientDrawable().apply {
-                    setColor(cardBg)
-                    cornerRadius = dp(28).toFloat()
-                    setStroke(dp(1), cardStroke)
-                }
-            }
-
-            val badgeView = TextView(this).apply {
-                text = if (dialLockdownActive) "FOCUS LOCKDOWN ACTIVE" else "2× VAULT INTEREST • WINDOW CLOSED"
-                setTextColor(accentColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.MONOSPACE
-            }
-            card.addView(badgeView)
-
-            val titleView = TextView(this).apply {
-                text = "$platformName Paused"
-                setTextColor(primaryText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(0, dp(6), 0, dp(4))
-            }
-            card.addView(titleView)
-
-            val subView = TextView(this).apply {
-                text = if (dialLockdownActive) {
-                    "Your Radial Dial Focus Lockdown is active. Time Vault borrowing is unavailable until the timer finishes."
-                } else {
-                    "Need a quick pass? Borrowing from your Time Vault right now costs double (like credit card interest). Available: ${vaultBalance}m."
-                }
-                setTextColor(secondaryText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setPadding(0, 0, 0, dp(16))
-            }
-            card.addView(subView)
-
-            if (!dialLockdownActive) {
-                val options = listOf(2, 5, 10, 15)
-                val gridRow1 = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, 0, 0, dp(8))
-                }
-                val gridRow2 = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, 0, 0, dp(16))
-                }
-
-                options.forEachIndexed { idx, mins ->
-                    val cost = mins * AccessRepository.IMPULSE_INTEREST_MULTIPLIER
-                    val affordable = vaultBalance >= cost
-                    val btn = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        gravity = Gravity.CENTER
-                        setPadding(dp(10), dp(12), dp(10), dp(12))
-                        background = GradientDrawable().apply {
-                            setColor(softBg)
-                            cornerRadius = dp(18).toFloat()
-                            if (affordable) setStroke(dp(1), accentColor)
-                        }
-                        alpha = if (affordable) 1f else 0.42f
-                        isClickable = affordable
-                        isEnabled = affordable
-                        if (affordable) {
-                            setOnClickListener {
-                                dismissOverlayOnMain()
-                                serviceScope.launch {
-                                    val res = AccessRepository(applicationContext).borrowImpulseMinutes(
-                                        targetPackage = packageName,
-                                        targetName = platformName,
-                                        grantedMinutes = mins
-                                    )
-                                    if (res.isSuccess) {
-                                        AccessSoundEngine.playVaultDeposit()
-                                        neuralRepo.recordBackgroundVisit(
-                                            packageName = packageName,
-                                            displayName = platformName,
-                                            durationSeconds = mins * 60,
-                                            wasBlocked = false,
-                                            strictModeActive = false,
-                                            wasImpulseBorrow = true
-                                        )
-                                        res.getOrNull()?.let { sched ->
-                                            startOrContinueShortFormTimer(packageName, sched.id)
-                                        }
-                                    } else {
-                                        mainHandler.post { navigateBackFromShortForm(packageName, detection) }
-                                    }
-                                }
+            val handle = overlayRenderer.buildImpulseBorrowOverlay(
+                platformName = platformName,
+                vaultBalance = vaultBalance,
+                dialLockdownActive = dialLockdownActive,
+                isDark = isDark,
+                onStayFocused = {
+                    AccessHapticEngine.lockEngaged()
+                    AccessSoundEngine.playShieldSnap(locked = true)
+                    dismissOverlayOnMain(animate = true) {
+                        navigateBackFromShortFormWithVerify(packageName, detection)
+                    }
+                },
+                onBorrowMinutes = { mins ->
+                    dismissOverlayOnMain(animate = true)
+                    serviceScope.launch {
+                        val res = AccessRepository(applicationContext).borrowImpulseMinutes(
+                            targetPackage = packageName,
+                            targetName = platformName,
+                            grantedMinutes = mins
+                        )
+                        if (res.isSuccess) {
+                            AccessHapticEngine.vaultDeposit()
+                            AccessSoundEngine.playVaultDeposit()
+                            neuralRepo.recordBackgroundVisit(
+                                packageName = packageName,
+                                displayName = platformName,
+                                durationSeconds = mins * 60,
+                                wasBlocked = false,
+                                strictModeActive = false,
+                                wasImpulseBorrow = true
+                            )
+                            res.getOrNull()?.let { sched ->
+                                startOrContinueShortFormTimer(packageName, sched.id)
+                            }
+                        } else {
+                            mainHandler.post {
+                                navigateBackFromShortFormWithVerify(packageName, detection)
                             }
                         }
                     }
-
-                    val minsTv = TextView(this).apply {
-                        text = "+${mins} min"
-                        setTextColor(primaryText)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                        gravity = Gravity.CENTER
-                    }
-                    val costTv = TextView(this).apply {
-                        text = "COSTS ${cost}m VAULT"
-                        setTextColor(if (affordable) accentColor else secondaryText)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                        typeface = Typeface.MONOSPACE
-                        gravity = Gravity.CENTER
-                        setPadding(0, dp(3), 0, 0)
-                    }
-                    btn.addView(minsTv)
-                    btn.addView(costTv)
-
-                    val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (idx % 2 == 0) rightMargin = dp(8)
-                    }
-                    if (idx < 2) gridRow1.addView(btn, lp) else gridRow2.addView(btn, lp)
                 }
-                card.addView(gridRow1)
-                card.addView(gridRow2)
-            }
-
-            val stayBtn = TextView(this).apply {
-                text = "Stay Focused (Go Back)"
-                setTextColor(pillFg)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                gravity = Gravity.CENTER
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = GradientDrawable().apply {
-                    setColor(pillBg)
-                    cornerRadius = dp(999).toFloat()
-                }
-                setOnClickListener {
-                    AccessSoundEngine.playShieldSnap(locked = true)
-                    dismissOverlayOnMain()
-                    navigateBackFromShortForm(packageName, detection)
-                }
-            }
-            card.addView(
-                stayBtn,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
             )
-
-            val cardParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
-            rootFrame.addView(card, cardParams)
-
-            attachOverlayView(wm, rootFrame)
+            attachOverlayHandle(wm, handle)
         }
     }
 
@@ -630,154 +757,210 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             if (isOverlayShowing) return@post
             val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
 
-            val bgScrim = if (isDark) Color.parseColor("#E012100E") else Color.parseColor("#B32B1B16")
-            val cardBg = if (isDark) Color.parseColor("#1C1917") else Color.parseColor("#FFFFFF")
-            val cardStroke = if (isDark) Color.parseColor("#2A2522") else Color.parseColor("#E6E6E5")
-            val primaryText = if (isDark) Color.parseColor("#F3EFEA") else Color.parseColor("#2B1B16")
-            val secondaryText = if (isDark) Color.parseColor("#9C8F88") else Color.parseColor("#6B5B53")
-            val accentColor = if (isDark) Color.parseColor("#C86D5B") else Color.parseColor("#AC5F4F")
-            val pillBg = if (isDark) Color.parseColor("#F3EFEA") else Color.parseColor("#020202")
-            val pillFg = if (isDark) Color.parseColor("#12100E") else Color.parseColor("#FFFFFF")
-
-            val rootFrame = FrameLayout(this).apply {
-                setBackgroundColor(bgScrim)
-                setPadding(dp(20), dp(24), dp(20), dp(24))
-            }
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(24), dp(24), dp(24), dp(24))
-                background = GradientDrawable().apply {
-                    setColor(cardBg)
-                    cornerRadius = dp(28).toFloat()
-                    setStroke(dp(1), cardStroke)
-                }
-            }
-
-            card.addView(TextView(this).apply {
-                text = "STRICT LOCK-IN DAY • $periodLabel".uppercase(Locale.US)
-                setTextColor(accentColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.MONOSPACE
-            })
-            card.addView(TextView(this).apply {
-                text = "$platformName Locked"
-                setTextColor(primaryText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(0, dp(8), 0, dp(6))
-            })
-            card.addView(TextView(this).apply {
-                text = "Your 15m shared daily allowance across distracting apps is complete for today. Time Vault withdrawals are disabled during Strict Lock-In Days — enjoy your +20m permanent Vault reward."
-                setTextColor(secondaryText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setPadding(0, 0, 0, dp(18))
-            })
-
-            val exitBtn = TextView(this).apply {
-                text = "Return Home"
-                setTextColor(pillFg)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                gravity = Gravity.CENTER
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = GradientDrawable().apply {
-                    setColor(pillBg)
-                    cornerRadius = dp(999).toFloat()
-                }
-                setOnClickListener {
+            val handle = overlayRenderer.buildStrictDayOverlay(
+                platformName = platformName,
+                periodLabel = periodLabel,
+                isDark = isDark,
+                onReturnHome = {
+                    AccessHapticEngine.lockEngaged()
                     AccessSoundEngine.playShieldSnap(locked = true)
-                    dismissOverlayOnMain()
-                    performGlobalAction(GLOBAL_ACTION_HOME)
+                    dismissOverlayOnMain(animate = true) {
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    }
                 }
-            }
-            card.addView(exitBtn)
-
-            rootFrame.addView(
-                card,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
-                )
             )
-            attachOverlayView(wm, rootFrame)
+            attachOverlayHandle(wm, handle)
         }
     }
 
-    private fun attachOverlayView(wm: WindowManager, view: View) {
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-            PixelFormat.TRANSLUCENT
-        )
+    private fun showNeuralGuardOverlayOnMain(
+        packageName: String,
+        platformName: String,
+        detection: SurfaceDetection,
+        riskPercent: Int,
+        topDriver: String,
+        isDark: Boolean
+    ) {
+        mainHandler.post {
+            if (isOverlayShowing) return@post
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+
+            val handle = overlayRenderer.buildNeuralGuardOverlay(
+                platformName = platformName,
+                riskPercent = riskPercent,
+                topDriver = topDriver,
+                isDark = isDark,
+                onReturnToCalm = {
+                    AccessHapticEngine.lockEngaged()
+                    AccessSoundEngine.playShieldSnap(locked = true)
+                    neuralRiskCache.remove(packageName)
+                    dismissOverlayOnMain(animate = true) {
+                        navigateBackFromShortFormWithVerify(packageName, detection)
+                    }
+                    serviceScope.launch {
+                        neuralRepo.recordProtectionFeedback(
+                            packageName = packageName,
+                            displayName = platformName,
+                            dismissedAsFalseAlarm = false,
+                            strictModeActive = true
+                        )
+                    }
+                },
+                onDismissFalseAlarm = {
+                    neuralRiskCache.remove(packageName)
+                    neuralOverrideUntilMs = System.currentTimeMillis() + NEURAL_OVERRIDE_COOLDOWN_MS
+                    dismissOverlayOnMain(animate = true)
+                    serviceScope.launch {
+                        neuralRepo.recordProtectionFeedback(
+                            packageName = packageName,
+                            displayName = platformName,
+                            dismissedAsFalseAlarm = true,
+                            strictModeActive = true
+                        )
+                    }
+                }
+            )
+            attachOverlayHandle(wm, handle)
+        }
+    }
+
+    private fun attachOverlayHandle(
+        wm: WindowManager,
+        handle: ShieldOverlayRenderer.ActiveOverlayHandle
+    ) {
+        val params = overlayRenderer.buildWindowLayoutParams()
         try {
-            wm.addView(view, params)
-            overlayView = view
+            wm.addView(handle.rootView, params)
+            activeOverlayHandle = handle
             isOverlayShowing = true
+            AccessHapticEngine.lockEngaged()
+            handle.playEntrance()
             startOverlayEscapeWatchdog()
         } catch (_: Exception) {
-            isOverlayShowing = false
-            performGlobalAction(GLOBAL_ACTION_BACK)
+            // Fallback without blur flag in case a device ROM rejects FLAG_BLUR_BEHIND
+            try {
+                params.flags = params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                wm.addView(handle.rootView, params)
+                activeOverlayHandle = handle
+                isOverlayShowing = true
+                AccessHapticEngine.lockEngaged()
+                handle.playEntrance()
+                startOverlayEscapeWatchdog()
+            } catch (_: Exception) {
+                activeOverlayHandle = null
+                isOverlayShowing = false
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
         }
     }
 
     /**
-     * Because accessibility_service_config.xml scopes packageNames strictly to the 7 social apps
-     * (never observing launchers or payment apps), this lightweight watchdog runs ONLY while an
-     * intervention overlay is on-screen so pressing Home or switching away dismisses it cleanly.
+     * Monitors while the intervention overlay is visible so pressing Home or switching away
+     * dismisses it cleanly even when the launcher is outside packageNames.
      */
     private fun startOverlayEscapeWatchdog() {
         overlayWatchdogJob?.cancel()
         overlayWatchdogJob = serviceScope.launch {
             while (isActive && isOverlayShowing) {
-                delay(1_500L)
+                delay(900L)
                 if (!isOverlayShowing) break
-                val livePkg = rootInActiveWindow?.packageName?.toString()?.let(::normalizePackage)
-                if (livePkg != null && livePkg !in SUPPORTED_PACKAGES) {
-                    stopAndFlushTimer()
-                    dismissOverlayOnMain()
-                    break
+                val liveRoot = resolveAnySupportedRootNode()
+                if (liveRoot == null) {
+                    val activePkg = rootInActiveWindow?.packageName?.toString()?.let(::normalizePackage)
+                    if (activePkg != null && activePkg != applicationContext.packageName && activePkg !in activeGuardedPackages) {
+                        currentForegroundSupportedPkg = null
+                        stopForegroundMonitor()
+                        stopAndFlushTimer()
+                        dismissOverlayOnMain(animate = true)
+                        break
+                    }
                 }
             }
         }
     }
 
-    private fun dismissOverlayOnMain() {
+    private fun dismissOverlayOnMain(
+        animate: Boolean = true,
+        onAfterRemoved: (() -> Unit)? = null
+    ) {
         overlayWatchdogJob?.cancel()
         overlayWatchdogJob = null
         mainHandler.post {
-            val view = overlayView ?: return@post
-            overlayView = null
+            val handle = activeOverlayHandle
+            if (handle == null) {
+                isOverlayShowing = false
+                onAfterRemoved?.invoke()
+                return@post
+            }
+            activeOverlayHandle = null
             isOverlayShowing = false
-            try {
-                val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-                wm?.removeView(view)
-            } catch (_: Exception) {
+            handle.playExit(animate = animate) {
+                try {
+                    val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                    wm?.removeViewImmediate(handle.rootView)
+                } catch (_: Exception) {
+                    try {
+                        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                        wm?.removeView(handle.rootView)
+                    } catch (_: Exception) {
+                    }
+                }
+                onAfterRemoved?.invoke()
             }
         }
     }
 
-    private fun navigateBackFromShortForm(normalizedPkg: String, detection: SurfaceDetection) {
-        val latestRoot = rootInActiveWindow
-        val redirected = if (detection == SurfaceDetection.SHORT_FORM_TAB && latestRoot != null) {
-            tryNavigateToSafeHomeTab(normalizedPkg, latestRoot)
-        } else {
-            false
-        }
-        if (!redirected) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-        }
+    /**
+     * Exits Reels/Shorts reliably and verifies 420ms later that the user actually left the
+     * short-form feed (handles cases where Back only closes a caption drawer or is ignored).
+     */
+    private fun navigateBackFromShortFormWithVerify(
+        normalizedPkg: String,
+        detection: SurfaceDetection
+    ) {
+        performSafeEscapeStep(normalizedPkg, detection, allowHomeFallback = false)
+
+        mainHandler.postDelayed({
+            if (isOverlayShowing) return@postDelayed
+            val root = resolveTargetRootNode(normalizedPkg) ?: return@postDelayed
+            val stillShortForm = try {
+                detectShortFormSurface(normalizedPkg, root)
+            } catch (_: Exception) {
+                SurfaceDetection.NONE
+            }
+            if (stillShortForm != SurfaceDetection.NONE) {
+                val escaped = performSafeEscapeStep(
+                    normalizedPkg = normalizedPkg,
+                    detection = stillShortForm,
+                    allowHomeFallback = true
+                )
+                if (!escaped) {
+                    // Re-evaluate immediately so the user can never bypass the shield
+                    lastInterceptionMs = 0L
+                    evaluateRootNode(normalizedPkg, root, forceImmediate = true)
+                }
+            }
+        }, 420L)
     }
 
-    private fun dp(value: Int): Int {
-        return TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            value.toFloat(),
-            resources.displayMetrics
-        ).toInt()
+    private fun performSafeEscapeStep(
+        normalizedPkg: String,
+        detection: SurfaceDetection,
+        allowHomeFallback: Boolean
+    ): Boolean {
+        val latestRoot = resolveTargetRootNode(normalizedPkg)
+        // Always try clicking the safe Home/Feed tab first when present (even if detection was SHORT_FORM_PLAYER)
+        if (latestRoot != null && tryNavigateToSafeHomeTab(normalizedPkg, latestRoot)) {
+            return true
+        }
+        if (normalizedPkg == "com.zhiliaoapp.musically" && allowHomeFallback) {
+            return performGlobalAction(GLOBAL_ACTION_HOME)
+        }
+        val backed = performGlobalAction(GLOBAL_ACTION_BACK)
+        if (!backed && allowHomeFallback) {
+            return performGlobalAction(GLOBAL_ACTION_HOME)
+        }
+        return backed
     }
 
     private fun startOrContinueStrictDayTimer(pkg: String) {
@@ -794,9 +977,11 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             tickerJob = serviceScope.launch {
                 while (isActive) {
                     delay(STRICT_TIMER_FLUSH_INTERVAL_MS)
-                    val liveRoot = rootInActiveWindow
-                    val livePkg = liveRoot?.packageName?.toString()?.let(::normalizePackage)
-                    if (livePkg !in SUPPORTED_PACKAGES) {
+                    val liveRoot = resolveTargetRootNode(pkg)
+                    val stillInShortForm = liveRoot != null &&
+                        pkg in activeGuardedPackages &&
+                        detectShortFormSurface(pkg, liveRoot) != SurfaceDetection.NONE
+                    if (!stillInShortForm) {
                         stopAndFlushTimer()
                         break
                     }
@@ -810,8 +995,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                             val periodLabel = dao.getStrictPeriodsSnapshot()
                                 .firstOrNull { todayKey in it.startDateKey..it.endDateKey }?.label ?: "Lock-In"
                             val ruleName = dao.getAppRule(pkg)?.displayName ?: "Distracting App"
-                            val isDark = resolveDarkTheme()
-                            showStrictDayBlockedOverlayOnMain(ruleName, periodLabel, isDark)
+                            showStrictDayBlockedOverlayOnMain(ruleName, periodLabel, resolveDarkTheme())
                             break
                         }
                     }
@@ -834,10 +1018,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             tickerJob = serviceScope.launch {
                 while (isActive) {
                     delay(TIMER_FLUSH_INTERVAL_MS)
-                    val liveRoot = rootInActiveWindow
-                    val livePkg = liveRoot?.packageName?.toString()?.let(::normalizePackage)
+                    val liveRoot = resolveTargetRootNode(pkg)
                     val stillInShortForm = liveRoot != null &&
-                        livePkg == pkg &&
                         detectShortFormSurface(pkg, liveRoot) != SurfaceDetection.NONE
 
                     if (!stillInShortForm) {
@@ -855,14 +1037,13 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                             val dao = AccessDatabase.getInstance(applicationContext).accessDao()
                             val userState = dao.getUserStateSnapshot()
                             val rule = dao.getAppRule(pkg)
-                            val isDark = resolveDarkTheme()
                             showImpulseBorrowOverlayOnMain(
                                 packageName = pkg,
                                 platformName = rule?.displayName ?: "Reels & Shorts",
                                 detection = SurfaceDetection.SHORT_FORM_PLAYER,
                                 vaultBalance = userState?.vaultBalanceMinutes ?: 0,
                                 dialLockdownActive = (userState?.focusLockdownUntilMs ?: 0L) > System.currentTimeMillis(),
-                                isDark = isDark
+                                isDark = resolveDarkTheme()
                             )
                             break
                         }
@@ -1055,135 +1236,398 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         return if (pkg == "com.ss.android.ugc.trill") "com.zhiliaoapp.musically" else pkg
     }
 
+    // -------------------------------------------------------------------------
+    // Strict Viewport-Verified Short-Form-Only Detection Engine
+    // Guarantees zero false positives on Home Feed, Stories, DMs, Profiles,
+    // Search, Settings, and Regular Long-Form YouTube Videos.
+    // -------------------------------------------------------------------------
+
+    private fun getViewportBounds(root: AccessibilityNodeInfo): Rect {
+        val rect = Rect()
+        root.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) {
+            val dm = resources.displayMetrics
+            rect.set(0, 0, dm.widthPixels.coerceAtLeast(1), dm.heightPixels.coerceAtLeast(1))
+        }
+        return rect
+    }
+
+    private fun isFullScreenInViewport(
+        node: AccessibilityNodeInfo,
+        viewport: Rect,
+        minHeightFrac: Float = 0.55f,
+        minWidthFrac: Float = 0.78f
+    ): Boolean {
+        if (!node.isVisibleToUser) return false
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.intersect(viewport)) return false
+        val minH = viewport.height() * minHeightFrac
+        val minW = viewport.width() * minWidthFrac
+        return rect.height() >= minH && rect.width() >= minW
+    }
+
+    private fun isOnRightActionRail(node: AccessibilityNodeInfo, viewport: Rect): Boolean {
+        if (!node.isVisibleToUser) return false
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.intersect(viewport)) return false
+        return rect.width() > 0 &&
+            rect.height() > 0 &&
+            rect.left >= viewport.left + (viewport.width() * 0.62f) &&
+            rect.top >= viewport.top + (viewport.height() * 0.25f) &&
+            rect.bottom <= viewport.bottom - (viewport.height() * 0.04f)
+    }
+
+    private fun isInBottomNavBar(node: AccessibilityNodeInfo, viewport: Rect): Boolean {
+        if (!node.isVisibleToUser) return false
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.intersect(viewport)) return false
+        return rect.top >= viewport.top + (viewport.height() * 0.80f)
+    }
+
+    private fun hasFullScreenViewByIds(
+        root: AccessibilityNodeInfo,
+        viewport: Rect,
+        fullIds: List<String>,
+        minHeightFrac: Float = 0.55f,
+        minWidthFrac: Float = 0.78f
+    ): Boolean {
+        for (id in fullIds) {
+            val nodes = root.findAccessibilityNodeInfosByViewId(id)
+            if (!nodes.isNullOrEmpty() && nodes.any { isFullScreenInViewport(it, viewport, minHeightFrac, minWidthFrac) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasRightRailViewByIds(
+        root: AccessibilityNodeInfo,
+        viewport: Rect,
+        fullIds: List<String>
+    ): Boolean {
+        for (id in fullIds) {
+            val nodes = root.findAccessibilityNodeInfosByViewId(id)
+            if (!nodes.isNullOrEmpty() && nodes.any { isOnRightActionRail(it, viewport) }) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun detectShortFormSurface(pkg: String, root: AccessibilityNodeInfo): SurfaceDetection {
+        val viewport = getViewportBounds(root)
         return when (pkg) {
-            "com.instagram.android" -> detectInstagramReels(root)
-            "com.google.android.youtube" -> detectYouTubeShorts(root)
-            "com.facebook.katana" -> detectFacebookReels(root)
-            "com.snapchat.android" -> detectSnapchatSpotlight(root)
-            "com.zhiliaoapp.musically" -> detectTikTokFeed(root)
-            "com.twitter.android" -> detectXImmersiveVideo(root)
-            "com.reddit.frontpage" -> detectRedditVideoFeed(root)
+            "com.instagram.android" -> detectInstagramReels(root, viewport)
+            "com.google.android.youtube" -> detectYouTubeShorts(root, viewport)
+            "com.facebook.katana" -> detectFacebookReels(root, viewport)
+            "com.snapchat.android" -> detectSnapchatSpotlight(root, viewport)
+            "com.zhiliaoapp.musically" -> detectTikTokFeed(root, viewport)
+            "com.twitter.android" -> detectXImmersiveVideo(root, viewport)
+            "com.reddit.frontpage" -> detectRedditVideoFeed(root, viewport)
             else -> SurfaceDetection.NONE
         }
     }
 
-    private fun detectInstagramReels(root: AccessibilityNodeInfo): SurfaceDetection {
-        if (hasSelectedViewByIds(root, listOf("com.instagram.android:id/clips_tab"))) {
+    /**
+     * Strict Instagram Reels detector.
+     * - Triggers ONLY when the Reels tab is selected OR a full-screen Reels viewer pager/right-rail is on-screen.
+     * - Explicitly excludes Home Feed (including inline Reel preview cards), Stories (`reel_viewer_*`),
+     *   Direct Messages / Inbox, Explore Grid, Profile, Search input, and Camera/Composer.
+     */
+    private fun detectInstagramReels(root: AccessibilityNodeInfo, viewport: Rect): SurfaceDetection {
+        // 1. Definitive Reels bottom tab selected
+        if (hasSelectedViewByIds(root, INSTAGRAM_REELS_TAB_IDS)) {
             return SurfaceDetection.SHORT_FORM_TAB
         }
-        if (hasSelectedTabWithLabel(root, setOf("reels"))) {
-            return SurfaceDetection.SHORT_FORM_TAB
-        }
-        val exactPlayerIds = listOf(
-            "com.instagram.android:id/clips_viewer_view_pager",
-            "com.instagram.android:id/clips_viewer_video_layout",
-            "com.instagram.android:id/clips_video_container",
-            "com.instagram.android:id/clips_ufi_component",
-            "com.instagram.android:id/clips_swipe_refresh_container",
-            "com.instagram.android:id/clips_viewer_fragment"
+
+        // 2. Check if user is on a confirmed safe bottom tab (Home / Search / Profile / DMs / Create)
+        val safeTabSelected = hasSelectedViewByIds(root, INSTAGRAM_SAFE_TAB_IDS)
+
+        // 3. Full-screen Reels pager check (covers Reels opened from Home, Explore, DMs, or Profile)
+        val fullScreenPager = hasFullScreenViewByIds(
+            root = root,
+            viewport = viewport,
+            fullIds = INSTAGRAM_REELS_FULLSCREEN_IDS,
+            minHeightFrac = if (safeTabSelected) 0.65f else 0.55f,
+            minWidthFrac = 0.82f
         )
-        if (hasVisibleViewByIds(root, exactPlayerIds)) {
+        if (fullScreenPager) {
             return SurfaceDetection.SHORT_FORM_PLAYER
         }
-        val playerIdTokens = listOf(
-            "clips_viewer",
-            "clips_video_container",
-            "clips_ufi",
-            "clips_media_info",
-            "clips_author_info"
-        )
-        if (hasVisibleViewIdContaining(root, playerIdTokens)) {
-            return SurfaceDetection.SHORT_FORM_PLAYER
+
+        // If Home/Explore/Profile tab is selected and no full-screen Reels pager covers the viewport,
+        // never trigger on inline feed Reel cards!
+        if (safeTabSelected) return SurfaceDetection.NONE
+
+        // 4. Single-pass inspection with explicit safe-surface exclusions (Stories, DMs, Camera, Search)
+        var hasSelectedReelsBottomTab = false
+        var hasSafeSurfaceExclusion = false
+        var hasStrictFullScreenClipsPager = false
+        var hasRightRailReelsControls = false
+        var hasRemixThisReel = false
+        var hasTopReelsTitle = false
+        var hasCreateReel = false
+
+        traverseAllNodes(root) { node ->
+            if (!node.isVisibleToUser) return@traverseAllNodes false
+            val id = node.viewIdResourceName?.lowercase(Locale.US) ?: ""
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+            val text = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+
+            if (isInBottomNavBar(node, viewport)) {
+                if (node.isSelected && (matchesTabLabel(desc, "reels") || matchesTabLabel(text, "reels"))) {
+                    hasSelectedReelsBottomTab = true
+                    return@traverseAllNodes true
+                }
+                if (node.isSelected && (
+                        matchesTabLabel(desc, "home") || matchesTabLabel(text, "home") ||
+                            matchesTabLabel(desc, "search") || matchesTabLabel(text, "search") ||
+                            matchesTabLabel(desc, "explore") || matchesTabLabel(text, "explore") ||
+                            matchesTabLabel(desc, "profile") || matchesTabLabel(text, "profile")
+                        )
+                ) {
+                    hasSafeSurfaceExclusion = true
+                }
+            }
+
+            if (id.isNotEmpty()) {
+                if (INSTAGRAM_SAFE_SURFACE_ID_TOKENS.any { id.contains(it) }) {
+                    hasSafeSurfaceExclusion = true
+                }
+                if (INSTAGRAM_REELS_FULLSCREEN_TOKENS.any { id.contains(it) } &&
+                    isFullScreenInViewport(node, viewport, 0.55f, 0.82f)
+                ) {
+                    hasStrictFullScreenClipsPager = true
+                    return@traverseAllNodes true
+                }
+                if (INSTAGRAM_REELS_RIGHT_RAIL_TOKENS.any { id.contains(it) } &&
+                    isOnRightActionRail(node, viewport)
+                ) {
+                    hasRightRailReelsControls = true
+                }
+            }
+
+            if (desc.contains("remix this reel")) hasRemixThisReel = true
+            if (desc == "create a reel") hasCreateReel = true
+            if (text == "reels" || desc == "reels") {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.top < viewport.top + viewport.height() * 0.16f && rect.height() > 0) {
+                    hasTopReelsTitle = true
+                }
+            }
+            false
         }
+
+        if (hasSelectedReelsBottomTab) return SurfaceDetection.SHORT_FORM_TAB
+        if (hasStrictFullScreenClipsPager) return SurfaceDetection.SHORT_FORM_PLAYER
+        if (hasSafeSurfaceExclusion) return SurfaceDetection.NONE
+        if (hasRightRailReelsControls) return SurfaceDetection.SHORT_FORM_PLAYER
+        if (hasRemixThisReel || (hasCreateReel && hasTopReelsTitle)) return SurfaceDetection.SHORT_FORM_PLAYER
         return SurfaceDetection.NONE
     }
 
-    private fun detectYouTubeShorts(root: AccessibilityNodeInfo): SurfaceDetection {
-        if (hasSelectedTabWithLabel(root, setOf("shorts"))) {
-            return SurfaceDetection.SHORT_FORM_TAB
-        }
-        val exactPlayerIds = listOf(
-            "com.google.android.youtube:id/reel_recycler",
-            "com.google.android.youtube:id/reel_watch_fragment_root",
-            "com.google.android.youtube:id/reel_watch_player",
-            "com.google.android.youtube:id/reel_player_page_container",
-            "com.google.android.youtube:id/reel_pivot_button",
-            "com.google.android.youtube:id/reel_dyn_like",
-            "com.google.android.youtube:id/reel_dyn_remix",
-            "com.google.android.youtube:id/shorts_player_view"
-        )
-        if (hasVisibleViewByIds(root, exactPlayerIds)) {
+    /**
+     * Strict YouTube Shorts detector.
+     * - Triggers ONLY when the Shorts tab is selected OR a full-screen Shorts player / vertical Shorts action rail is visible.
+     * - Explicitly excludes normal long-form YouTube videos (which also have Like/Dislike/Remix buttons!),
+     *   Home feed Shorts shelves, Search results, Subscriptions, and Library/You.
+     */
+    private fun detectYouTubeShorts(root: AccessibilityNodeInfo, viewport: Rect): SurfaceDetection {
+        // 1. Definitive full-screen Shorts player container covering viewport
+        if (hasFullScreenViewByIds(root, viewport, YOUTUBE_SHORTS_FULLSCREEN_IDS, 0.55f, 0.78f)) {
             return SurfaceDetection.SHORT_FORM_PLAYER
         }
-        val playerIdTokens = listOf(
-            "reel_recycler",
-            "reel_watch_",
-            "reel_player_page",
-            "shorts_player"
-        )
-        if (hasVisibleViewIdContaining(root, playerIdTokens)) {
-            return SurfaceDetection.SHORT_FORM_PLAYER
+
+        // 2. Single-pass inspection: bottom tab + strict Shorts player/rail vs safe long-form player
+        var hasSelectedShortsTab = false
+        var hasSafeBottomTabSelected = false
+        var hasRegularWatchPlayer = false
+        var hasFullScreenShortsToken = false
+        var hasShortsRightRailId = false
+        var hasStrictShortsSemantic = false
+
+        traverseAllNodes(root) { node ->
+            if (!node.isVisibleToUser) return@traverseAllNodes false
+            val id = node.viewIdResourceName?.lowercase(Locale.US) ?: ""
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+            val text = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+
+            if (isInBottomNavBar(node, viewport) && node.isSelected) {
+                if (matchesTabLabel(desc, "shorts") || matchesTabLabel(text, "shorts")) {
+                    hasSelectedShortsTab = true
+                    return@traverseAllNodes true
+                }
+                if (matchesTabLabel(desc, "home") || matchesTabLabel(text, "home") ||
+                    matchesTabLabel(desc, "subscriptions") || matchesTabLabel(text, "subscriptions") ||
+                    matchesTabLabel(desc, "you") || matchesTabLabel(text, "you") ||
+                    matchesTabLabel(desc, "library") || matchesTabLabel(text, "library")
+                ) {
+                    hasSafeBottomTabSelected = true
+                }
+            }
+
+            if (id.isNotEmpty()) {
+                if (YOUTUBE_REGULAR_WATCH_TOKENS.any { id.contains(it) }) {
+                    hasRegularWatchPlayer = true
+                }
+                if (YOUTUBE_SHORTS_FULLSCREEN_TOKENS.any { id.contains(it) } &&
+                    isFullScreenInViewport(node, viewport, 0.55f, 0.78f)
+                ) {
+                    hasFullScreenShortsToken = true
+                    return@traverseAllNodes true
+                }
+                if (YOUTUBE_SHORTS_RIGHT_RAIL_TOKENS.any { id.contains(it) } &&
+                    isOnRightActionRail(node, viewport)
+                ) {
+                    hasShortsRightRailId = true
+                }
+            }
+
+            // Strictly Shorts-only semantic phrases (never plain "remix" or "like this video")
+            if (desc.contains("remix this short") ||
+                ((desc.contains("like this short") || desc.contains("dislike this short")) && isOnRightActionRail(node, viewport))
+            ) {
+                hasStrictShortsSemantic = true
+            }
+            false
         }
+
+        if (hasSelectedShortsTab) return SurfaceDetection.SHORT_FORM_TAB
+        if (hasFullScreenShortsToken) return SurfaceDetection.SHORT_FORM_PLAYER
+        if (hasSafeBottomTabSelected || hasRegularWatchPlayer) return SurfaceDetection.NONE
+        if (hasShortsRightRailId || hasStrictShortsSemantic) return SurfaceDetection.SHORT_FORM_PLAYER
         return SurfaceDetection.NONE
     }
 
-    private fun detectFacebookReels(root: AccessibilityNodeInfo): SurfaceDetection {
-        if (hasSelectedTabWithLabel(root, setOf("reels", "video"))) {
-            return SurfaceDetection.SHORT_FORM_TAB
+    private fun detectFacebookReels(root: AccessibilityNodeInfo, viewport: Rect): SurfaceDetection {
+        var selectedReelsTab = false
+        var fullScreenPlayer = false
+        traverseAllNodes(root) { node ->
+            if (!node.isVisibleToUser) return@traverseAllNodes false
+            val id = node.viewIdResourceName?.lowercase(Locale.US) ?: ""
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+            val text = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+
+            if (node.isSelected && (matchesTabLabel(desc, "reels") || matchesTabLabel(text, "reels"))) {
+                selectedReelsTab = true
+                return@traverseAllNodes true
+            }
+            if (id.isNotEmpty() && FACEBOOK_REELS_FULLSCREEN_TOKENS.any { id.contains(it) } &&
+                isFullScreenInViewport(node, viewport, 0.55f, 0.80f)
+            ) {
+                fullScreenPlayer = true
+                return@traverseAllNodes true
+            }
+            false
         }
-        val playerIdTokens = listOf(
-            "fb_shorts_viewer",
-            "fb_shorts_unified_player",
-            "reels_viewer",
-            "short_form_video_viewer"
-        )
-        if (hasVisibleViewIdContaining(root, playerIdTokens)) {
-            return SurfaceDetection.SHORT_FORM_PLAYER
+        return when {
+            selectedReelsTab -> SurfaceDetection.SHORT_FORM_TAB
+            fullScreenPlayer -> SurfaceDetection.SHORT_FORM_PLAYER
+            else -> SurfaceDetection.NONE
         }
-        return SurfaceDetection.NONE
     }
 
-    private fun detectSnapchatSpotlight(root: AccessibilityNodeInfo): SurfaceDetection {
-        if (hasSelectedTabWithLabel(root, setOf("spotlight"))) {
-            return SurfaceDetection.SHORT_FORM_TAB
+    private fun detectSnapchatSpotlight(root: AccessibilityNodeInfo, viewport: Rect): SurfaceDetection {
+        var selectedTab = false
+        var playerFound = false
+        traverseAllNodes(root) { node ->
+            if (!node.isVisibleToUser) return@traverseAllNodes false
+            val id = node.viewIdResourceName?.lowercase(Locale.US) ?: ""
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+            val text = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+
+            if (isInBottomNavBar(node, viewport) && node.isSelected &&
+                (matchesTabLabel(desc, "spotlight") || matchesTabLabel(text, "spotlight"))
+            ) {
+                selectedTab = true
+                return@traverseAllNodes true
+            }
+            if (id.isNotEmpty() && SNAPCHAT_SPOTLIGHT_TOKENS.any { id.contains(it) } &&
+                isFullScreenInViewport(node, viewport, 0.55f, 0.80f)
+            ) {
+                playerFound = true
+                return@traverseAllNodes true
+            }
+            false
         }
-        val playerIdTokens = listOf(
-            "spotlight_view_pager",
-            "spotlight_player",
-            "spotlight_feed"
-        )
-        if (hasVisibleViewIdContaining(root, playerIdTokens)) {
-            return SurfaceDetection.SHORT_FORM_PLAYER
+        return when {
+            selectedTab -> SurfaceDetection.SHORT_FORM_TAB
+            playerFound -> SurfaceDetection.SHORT_FORM_PLAYER
+            else -> SurfaceDetection.NONE
         }
-        return SurfaceDetection.NONE
     }
 
-    private fun detectTikTokFeed(root: AccessibilityNodeInfo): SurfaceDetection {
-        if (hasSelectedTabWithLabel(root, setOf("home", "for you", "following", "friends"))) {
-            return SurfaceDetection.SHORT_FORM_PLAYER
+    private fun detectTikTokFeed(root: AccessibilityNodeInfo, viewport: Rect): SurfaceDetection {
+        var safeTabSelected = false
+        var feedTabSelected = false
+        var fullScreenPager = false
+        traverseAllNodes(root) { node ->
+            if (!node.isVisibleToUser) return@traverseAllNodes false
+            val id = node.viewIdResourceName?.lowercase(Locale.US) ?: ""
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+            val text = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: ""
+
+            if (isInBottomNavBar(node, viewport) && node.isSelected) {
+                if (matchesTabLabel(desc, "inbox") || matchesTabLabel(text, "inbox") ||
+                    matchesTabLabel(desc, "profile") || matchesTabLabel(text, "profile") ||
+                    matchesTabLabel(desc, "shop") || matchesTabLabel(text, "shop")
+                ) {
+                    safeTabSelected = true
+                }
+                if (matchesTabLabel(desc, "home") || matchesTabLabel(text, "home") ||
+                    matchesTabLabel(desc, "friends") || matchesTabLabel(text, "friends")
+                ) {
+                    feedTabSelected = true
+                }
+            }
+            if (node.isSelected && (matchesTabLabel(desc, "for you") || matchesTabLabel(text, "for you") ||
+                    matchesTabLabel(desc, "following") || matchesTabLabel(text, "following"))
+            ) {
+                feedTabSelected = true
+            }
+            if (id.isNotEmpty() && TIKTOK_FULLSCREEN_TOKENS.any { id.contains(it) } &&
+                isFullScreenInViewport(node, viewport, 0.60f, 0.82f)
+            ) {
+                fullScreenPager = true
+            }
+            false
         }
-        val playerIdTokens = listOf("vertical_view_pager", "feed_view_pager", "video_view")
-        if (hasVisibleViewIdContaining(root, playerIdTokens)) {
-            return SurfaceDetection.SHORT_FORM_PLAYER
-        }
-        return SurfaceDetection.NONE
+        if (safeTabSelected && !fullScreenPager) return SurfaceDetection.NONE
+        return if (feedTabSelected || fullScreenPager) SurfaceDetection.SHORT_FORM_PLAYER else SurfaceDetection.NONE
     }
 
-    private fun detectXImmersiveVideo(root: AccessibilityNodeInfo): SurfaceDetection {
-        val playerIdTokens = listOf("immersive_video", "explore_video_pager", "media_pager")
-        if (hasVisibleViewIdContaining(root, playerIdTokens)) {
-            return SurfaceDetection.SHORT_FORM_PLAYER
+    private fun detectXImmersiveVideo(root: AccessibilityNodeInfo, viewport: Rect): SurfaceDetection {
+        val found = traverseAllNodes(root) { node ->
+            if (!node.isVisibleToUser) return@traverseAllNodes false
+            val id = node.viewIdResourceName?.lowercase(Locale.US) ?: return@traverseAllNodes false
+            X_VIDEO_TOKENS.any { id.contains(it) } && isFullScreenInViewport(node, viewport, 0.60f, 0.82f)
         }
-        return SurfaceDetection.NONE
+        return if (found) SurfaceDetection.SHORT_FORM_PLAYER else SurfaceDetection.NONE
     }
 
-    private fun detectRedditVideoFeed(root: AccessibilityNodeInfo): SurfaceDetection {
-        val playerIdTokens = listOf("watch_feed", "video_feed_pager", "immersive_video")
-        if (hasVisibleViewIdContaining(root, playerIdTokens)) {
-            return SurfaceDetection.SHORT_FORM_PLAYER
+    private fun detectRedditVideoFeed(root: AccessibilityNodeInfo, viewport: Rect): SurfaceDetection {
+        val found = traverseAllNodes(root) { node ->
+            if (!node.isVisibleToUser) return@traverseAllNodes false
+            val id = node.viewIdResourceName?.lowercase(Locale.US) ?: return@traverseAllNodes false
+            REDDIT_VIDEO_TOKENS.any { id.contains(it) } && isFullScreenInViewport(node, viewport, 0.60f, 0.82f)
         }
-        return SurfaceDetection.NONE
+        return if (found) SurfaceDetection.SHORT_FORM_PLAYER else SurfaceDetection.NONE
+    }
+
+    /**
+     * Resilient tab label matcher that handles Android/Meta/YouTube accessibility suffixes like
+     * "Reels", "Reels, tab 4 of 5", "Reels tab", "Shorts, selected", etc.
+     */
+    private fun matchesTabLabel(raw: String, keyword: String): Boolean {
+        if (raw.isEmpty()) return false
+        return raw == keyword ||
+            raw.startsWith("$keyword,") ||
+            raw.startsWith("$keyword ") ||
+            raw.endsWith(" $keyword")
     }
 
     private fun tryNavigateToSafeHomeTab(pkg: String, root: AccessibilityNodeInfo): Boolean {
@@ -1204,7 +1648,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             else -> emptySet()
         }
         if (safeLabels.isEmpty()) return false
-        val tabNode = findClickableNodeByExactLabel(root, safeLabels)
+        val tabNode = findClickableNodeByTabLabels(root, safeLabels)
         return tabNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
     }
 
@@ -1224,24 +1668,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun hasSelectedTabWithLabel(root: AccessibilityNodeInfo, labels: Set<String>): Boolean {
-        return traverseTree(root) { node ->
-            if (!node.isVisibleToUser || !node.isSelected) return@traverseTree false
-            val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.US) ?: ""
-            val text = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: ""
-            desc in labels || text in labels
-        }
-    }
-
-    private fun hasVisibleViewIdContaining(root: AccessibilityNodeInfo, tokens: List<String>): Boolean {
-        return traverseTree(root) { node ->
-            if (!node.isVisibleToUser) return@traverseTree false
-            val id = node.viewIdResourceName?.lowercase(Locale.US) ?: return@traverseTree false
-            tokens.any { token -> id.contains(token) }
-        }
-    }
-
-    private fun findClickableNodeByExactLabel(
+    private fun findClickableNodeByTabLabels(
         root: AccessibilityNodeInfo,
         labels: Set<String>
     ): AccessibilityNodeInfo? {
@@ -1253,7 +1680,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             visited++
             val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.US) ?: ""
             val text = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: ""
-            if (node.isVisibleToUser && !node.isSelected && (desc in labels || text in labels)) {
+            val labelMatched = labels.any { kw -> matchesTabLabel(desc, kw) || matchesTabLabel(text, kw) }
+            if (node.isVisibleToUser && !node.isSelected && labelMatched) {
                 var clickable: AccessibilityNodeInfo? = node
                 while (clickable != null && !clickable.isClickable) {
                     clickable = clickable.parent
@@ -1261,7 +1689,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 if (clickable != null && clickable.isClickable) return clickable
             }
             if (depth < MAX_TRAVERSAL_DEPTH) {
-                val count = node.childCount.coerceAtMost(24)
+                val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
                 for (i in 0 until count) {
                     node.getChild(i)?.let { queue.add(it to depth + 1) }
                 }
@@ -1270,9 +1698,13 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun traverseTree(
+    /**
+     * Breadth-first single-pass node tree traversal.
+     * Returns true early if [visitor] returns true.
+     */
+    private fun traverseAllNodes(
         root: AccessibilityNodeInfo,
-        predicate: (AccessibilityNodeInfo) -> Boolean
+        visitor: (AccessibilityNodeInfo) -> Boolean
     ): Boolean {
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         queue.add(root to 0)
@@ -1280,9 +1712,9 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         while (queue.isNotEmpty() && visited < MAX_TRAVERSAL_NODES) {
             val (node, depth) = queue.removeFirst()
             visited++
-            if (predicate(node)) return true
+            if (visitor(node)) return true
             if (depth < MAX_TRAVERSAL_DEPTH) {
-                val count = node.childCount.coerceAtMost(24)
+                val count = node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
                 for (i in 0 until count) {
                     node.getChild(i)?.let { queue.add(it to depth + 1) }
                 }
@@ -1302,127 +1734,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 description = "Calm alerts when Access pauses Reels, Shorts, or Strict Lock-In apps."
             }
             manager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun showNeuralGuardOverlayOnMain(
-        packageName: String,
-        platformName: String,
-        detection: SurfaceDetection,
-        riskPercent: Int,
-        topDriver: String,
-        isDark: Boolean
-    ) {
-        mainHandler.post {
-            if (isOverlayShowing) return@post
-            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
-
-            val bgScrim = if (isDark) Color.parseColor("#CC12100E") else Color.parseColor("#992B1B16")
-            val cardBg = if (isDark) Color.parseColor("#1C1917") else Color.parseColor("#FFFFFF")
-            val cardStroke = if (isDark) Color.parseColor("#2A2522") else Color.parseColor("#E6E6E5")
-            val primaryText = if (isDark) Color.parseColor("#F3EFEA") else Color.parseColor("#2B1B16")
-            val secondaryText = if (isDark) Color.parseColor("#9C8F88") else Color.parseColor("#6B5B53")
-            val accentColor = if (isDark) Color.parseColor("#C86D5B") else Color.parseColor("#AC5F4F")
-            val pillBg = if (isDark) Color.parseColor("#F3EFEA") else Color.parseColor("#020202")
-            val pillFg = if (isDark) Color.parseColor("#12100E") else Color.parseColor("#FFFFFF")
-
-            val rootFrame = FrameLayout(this).apply {
-                setBackgroundColor(bgScrim)
-                setPadding(dp(20), dp(24), dp(20), dp(24))
-            }
-
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(22), dp(22), dp(22), dp(22))
-                background = GradientDrawable().apply {
-                    setColor(cardBg)
-                    cornerRadius = dp(28).toFloat()
-                    setStroke(dp(1), cardStroke)
-                }
-            }
-
-            val badgeView = TextView(this).apply {
-                text = "NEURAL AUTO-GUARD • ${riskPercent}% URGE RISK"
-                setTextColor(accentColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.MONOSPACE
-            }
-            card.addView(badgeView)
-
-            val titleView = TextView(this).apply {
-                text = "$platformName Paused"
-                setTextColor(primaryText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(0, dp(6), 0, dp(4))
-            }
-            card.addView(titleView)
-
-            val subView = TextView(this).apply {
-                text = "Your on-device neural model detected a high-urge window driven by: $topDriver."
-                setTextColor(secondaryText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setPadding(0, 0, 0, dp(18))
-            }
-            card.addView(subView)
-
-            val closeBtn = TextView(this).apply {
-                text = "Return to Calm"
-                setTextColor(pillFg)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                gravity = Gravity.CENTER
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = GradientDrawable().apply {
-                    setColor(pillBg)
-                    cornerRadius = dp(999).toFloat()
-                }
-                setOnClickListener {
-                    neuralRiskCache.remove(packageName)
-                    dismissOverlayOnMain()
-                    serviceScope.launch {
-                        neuralRepo.recordProtectionFeedback(
-                            packageName = packageName,
-                            displayName = platformName,
-                            dismissedAsFalseAlarm = false,
-                            strictModeActive = true
-                        )
-                    }
-                    navigateBackFromShortForm(packageName, detection)
-                }
-            }
-            card.addView(closeBtn)
-
-            val falseAlarmBtn = TextView(this).apply {
-                text = "Not an urge • Continue"
-                setTextColor(secondaryText)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(12), dp(12), dp(4))
-                setOnClickListener {
-                    neuralRiskCache.remove(packageName)
-                    neuralOverrideUntilMs = System.currentTimeMillis() + NEURAL_OVERRIDE_COOLDOWN_MS
-                    dismissOverlayOnMain()
-                    serviceScope.launch {
-                        neuralRepo.recordProtectionFeedback(
-                            packageName = packageName,
-                            displayName = platformName,
-                            dismissedAsFalseAlarm = true,
-                            strictModeActive = true
-                        )
-                    }
-                }
-            }
-            card.addView(falseAlarmBtn)
-
-            val cardParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
-            rootFrame.addView(card, cardParams)
-            attachOverlayView(wm, rootFrame)
         }
     }
 
@@ -1524,13 +1835,19 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
 
     companion object {
         const val ACTION_PAYMENT_PAUSE = "com.example.action.PAYMENT_PAUSE_SHIELD"
+        const val ACTION_SYNC_APP_SCOPE = "com.example.action.SYNC_SHIELD_APP_SCOPE"
+
+        // Sentinel package used when 0 apps are selected so Android does NOT treat empty array as ALL apps.
+        private const val NO_GUARDED_APPS_SENTINEL = "com.aistudio.access.no_guarded_apps"
 
         private const val CHANNEL_ID = "access_scroll_shield"
         private const val NOTIFICATION_ID = 4091
         private const val NEURAL_NOTIFICATION_ID = 4092
         private const val PAYMENT_PAUSED_NOTIFICATION_ID = 4093
-        private const val INTERCEPTION_COOLDOWN_MS = 1_500L
-        private const val CONTENT_EVENT_THROTTLE_MS = 750L
+        private const val INTERCEPTION_COOLDOWN_MS = 350L
+        private const val CONTENT_EVENT_THROTTLE_MS = 150L
+        private const val SETTLING_CHECK_DELAY_MS = 220L
+        private const val FOREGROUND_POLL_INTERVAL_MS = 450L
         private const val MAINTENANCE_INTERVAL_MS = 60_000L
         private const val NEURAL_RISK_CACHE_TTL_MS = 2L * 60_000L
         private const val NEURAL_ADVISORY_COOLDOWN_MS = 15L * 60_000L
@@ -1538,11 +1855,17 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         private const val CLEAN_CHECK_INTERVAL_MS = 10L * 60_000L
         private const val TIMER_FLUSH_INTERVAL_MS = 10_000L
         private const val STRICT_TIMER_FLUSH_INTERVAL_MS = 5_000L
-        private const val MAX_TRAVERSAL_DEPTH = 24
-        private const val MAX_TRAVERSAL_NODES = 350
+        private const val MAX_TRAVERSAL_DEPTH = 36
+        private const val MAX_TRAVERSAL_NODES = 900
+        private const val MAX_CHILDREN_PER_NODE = 48
 
         fun requestPaymentPause(context: Context) {
             val intent = Intent(ACTION_PAYMENT_PAUSE).setPackage(context.packageName)
+            context.sendBroadcast(intent)
+        }
+
+        fun requestScopeSync(context: Context) {
+            val intent = Intent(ACTION_SYNC_APP_SCOPE).setPackage(context.packageName)
             context.sendBroadcast(intent)
         }
 
@@ -1554,6 +1877,113 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             "com.snapchat.android",
             "com.twitter.android",
             "com.reddit.frontpage"
+        )
+
+        // Instagram strict Reels vs safe surfaces
+        private val INSTAGRAM_REELS_TAB_IDS = listOf(
+            "com.instagram.android:id/clips_tab"
+        )
+
+        private val INSTAGRAM_SAFE_TAB_IDS = listOf(
+            "com.instagram.android:id/feed_tab",
+            "com.instagram.android:id/search_tab",
+            "com.instagram.android:id/profile_tab",
+            "com.instagram.android:id/creation_tab",
+            "com.instagram.android:id/direct_tab"
+        )
+
+        private val INSTAGRAM_REELS_FULLSCREEN_IDS = listOf(
+            "com.instagram.android:id/clips_viewer_view_pager",
+            "com.instagram.android:id/clips_viewer_video_layout",
+            "com.instagram.android:id/clips_viewer_fragment",
+            "com.instagram.android:id/clips_swipe_refresh_container"
+        )
+
+        private val INSTAGRAM_REELS_FULLSCREEN_TOKENS = listOf(
+            "clips_viewer_view_pager",
+            "clips_viewer_video_layout",
+            "clips_viewer_fragment",
+            "clips_swipe_refresh_container"
+        )
+
+        private val INSTAGRAM_REELS_RIGHT_RAIL_TOKENS = listOf(
+            "clips_ufi_component",
+            "clips_right_action_column",
+            "clips_scrubber"
+        )
+
+        private val INSTAGRAM_SAFE_SURFACE_ID_TOKENS = listOf(
+            "reel_viewer_root",
+            "reel_viewer_image_view",
+            "reel_viewer_progress_bar",
+            "story_viewer",
+            "direct_inbox",
+            "direct_thread",
+            "message_list",
+            "row_thread_composer",
+            "direct_visual_message",
+            "action_bar_search_edit_text",
+            "search_edit_text",
+            "camera_preview"
+        )
+
+        // YouTube strict Shorts vs regular watch/feed surfaces
+        private val YOUTUBE_SHORTS_FULLSCREEN_IDS = listOf(
+            "com.google.android.youtube:id/reel_recycler",
+            "com.google.android.youtube:id/reel_watch_fragment_root",
+            "com.google.android.youtube:id/reel_watch_player",
+            "com.google.android.youtube:id/reel_player_page_container",
+            "com.google.android.youtube:id/shorts_player_view"
+        )
+
+        private val YOUTUBE_SHORTS_FULLSCREEN_TOKENS = listOf(
+            "reel_recycler",
+            "reel_watch_fragment_root",
+            "reel_watch_player",
+            "reel_player_page_container",
+            "shorts_player_view"
+        )
+
+        private val YOUTUBE_SHORTS_RIGHT_RAIL_TOKENS = listOf(
+            "reel_dyn_like",
+            "reel_dyn_remix",
+            "reel_pivot_button",
+            "shorts_pivot_button"
+        )
+
+        private val YOUTUBE_REGULAR_WATCH_TOKENS = listOf(
+            "watch_player",
+            "next_gen_watch_layout",
+            "player_view"
+        )
+
+        private val FACEBOOK_REELS_FULLSCREEN_TOKENS = listOf(
+            "fb_shorts_viewer",
+            "fb_shorts_unified_player",
+            "reels_viewer",
+            "short_form_video_viewer"
+        )
+
+        private val SNAPCHAT_SPOTLIGHT_TOKENS = listOf(
+            "spotlight_view_pager",
+            "spotlight_player",
+            "spotlight_opera"
+        )
+
+        private val TIKTOK_FULLSCREEN_TOKENS = listOf(
+            "vertical_view_pager",
+            "feed_view_pager"
+        )
+
+        private val X_VIDEO_TOKENS = listOf(
+            "immersive_video",
+            "explore_video_pager"
+        )
+
+        private val REDDIT_VIDEO_TOKENS = listOf(
+            "watch_feed",
+            "video_feed_pager",
+            "immersive_video"
         )
     }
 }

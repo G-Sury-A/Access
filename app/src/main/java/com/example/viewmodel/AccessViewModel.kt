@@ -23,6 +23,9 @@ import com.example.data.local.VaultLotEntity
 import com.example.domain.AccessRepository
 import com.example.domain.NeuralRepository
 import com.example.domain.ScheduleCreationResult
+import com.example.neural.CurrentHourSnapshot
+import com.example.neural.EmergingSurgeItem
+import com.example.neural.HourlyCurvePoint
 import com.example.neural.LiveDeviceContext
 import com.example.neural.NeuralUiState
 import com.example.service.AccessHapticEngine
@@ -408,9 +411,12 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     private val neuralIsBootstrapping = MutableStateFlow(false)
     private val neuralLiveContext = MutableStateFlow(LiveDeviceContext())
     private val neuralCurve = MutableStateFlow<List<Float>>(emptyList())
+    private val neuralCurvePoints = MutableStateFlow<List<HourlyCurvePoint>>(emptyList())
+    private val neuralCurrentHourSnapshot = MutableStateFlow<CurrentHourSnapshot?>(null)
+    private val neuralEmergingSurges = MutableStateFlow<List<EmergingSurgeItem>>(emptyList())
     private val neuralAttributions = MutableStateFlow<List<com.example.neural.FeatureAttribution>>(emptyList())
     private val neuralInsights = MutableStateFlow<List<String>>(emptyList())
-    private val neuralCurrentRisk = MutableStateFlow(0)
+    private val neuralCurrentRisk = MutableStateFlow(6)
 
     private val selectedDateKey = MutableStateFlow(AccessRepository.dateKeyForOffset(0))
     private val selectedCategory = MutableStateFlow(PlatformCategory.SHORT_FORM)
@@ -494,18 +500,30 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         NeuralStatusBundle(isTraining, isBootstrapping, liveCtx, risk)
     }
 
+    private val neuralPatternDetailsFlow = combine(
+        neuralCurvePoints,
+        neuralCurrentHourSnapshot,
+        neuralEmergingSurges
+    ) { points, currentHourSnap, surges ->
+        NeuralPatternDetailsBundle(points, currentHourSnap, surges)
+    }
+
     private val neuralMetaFlow = combine(
         neuralStatusFlow,
         neuralCurve,
         neuralAttributions,
-        neuralInsights
-    ) { status, curve, attrs, insights ->
+        neuralInsights,
+        neuralPatternDetailsFlow
+    ) { status, curve, attrs, insights, details ->
         NeuralMetaBundle(
             isTraining = status.isTraining,
             isBootstrapping = status.isBootstrapping,
             liveContext = status.liveContext,
             riskPercent = status.riskPercent,
             curve = curve,
+            curvePoints = details.curvePoints,
+            currentHourSnapshot = details.currentHourSnapshot,
+            emergingSurges = details.emergingSurges,
             attributions = attrs,
             insights = insights
         )
@@ -541,9 +559,12 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             isBootstrapping = meta.isBootstrapping,
             isTraining = meta.isTraining,
             lastTrainedMs = snap?.lastTrainedMs ?: 0L,
-            sensitivityThreshold = snap?.effectiveThreshold ?: 0.65f,
+            sensitivityThreshold = snap?.effectiveThreshold ?: 0.60f,
             liveContext = meta.liveContext,
             hourlyRiskCurve = meta.curve,
+            hourlyCurvePoints = meta.curvePoints,
+            currentHourSnapshot = meta.currentHourSnapshot,
+            emergingSurges = meta.emergingSurges,
             featureAttributions = meta.attributions,
             insights = meta.insights,
             recentEvents = events
@@ -828,6 +849,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         AccessHapticEngine.toggleSnap(engaged = nextLocked)
         viewModelScope.launch {
             repository.toggleGlobalStrictMode()
+            ScrollShieldAccessibilityService.requestScopeSync(getApplication())
             WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
@@ -839,7 +861,14 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         AccessHapticEngine.toggleSnap(engaged = nextEnabled)
         viewModelScope.launch {
             repository.togglePlatformShield(packageName)
+            ScrollShieldAccessibilityService.requestScopeSync(getApplication())
             WidgetSyncCoordinator.refreshAllWidgets(getApplication())
+            val label = current?.displayName ?: "App"
+            feedbackMessage.value = if (nextEnabled) {
+                "$label added to Accessibility Shield"
+            } else {
+                "$label excluded from Accessibility access"
+            }
         }
     }
 
@@ -850,6 +879,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         if (nextLocked) AccessHapticEngine.lockEngaged() else AccessHapticEngine.toggleSnap(engaged = false)
         viewModelScope.launch {
             repository.togglePlatformStrictLockdown(packageName)
+            ScrollShieldAccessibilityService.requestScopeSync(getApplication())
             WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
     }
@@ -859,6 +889,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         AccessHapticEngine.lockEngaged()
         viewModelScope.launch {
             repository.startFocusLockdown(durationMinutes)
+            ScrollShieldAccessibilityService.requestScopeSync(getApplication())
             nowClockMs.value = System.currentTimeMillis()
             WidgetSyncCoordinator.refreshAllWidgets(getApplication())
             val label = formatDurationCompact(durationMinutes)
@@ -1259,9 +1290,13 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun refreshNeuralAnalytics() {
         neuralLiveContext.value = neuralRepository.getLiveDeviceContext()
-        val risk = neuralRepository.predictCurrentRisk()
-        neuralCurrentRisk.value = (risk * 100f).toInt().coerceIn(0, 100)
-        neuralCurve.value = neuralRepository.get24HourRiskCurve()
+        val currentSnap = neuralRepository.getCurrentHourSnapshot()
+        val points = neuralRepository.get24HourPoints()
+        neuralCurrentHourSnapshot.value = currentSnap
+        neuralCurrentRisk.value = currentSnap.displayPercent.coerceIn(0, 95)
+        neuralCurvePoints.value = points
+        neuralCurve.value = points.map { it.displayPercent / 100f }
+        neuralEmergingSurges.value = neuralRepository.getEmergingSurges()
         neuralAttributions.value = neuralRepository.getFeatureAttributions()
         neuralInsights.value = neuralRepository.generateInsights()
     }
@@ -1343,12 +1378,21 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         val riskPercent: Int
     )
 
+    private data class NeuralPatternDetailsBundle(
+        val curvePoints: List<HourlyCurvePoint>,
+        val currentHourSnapshot: CurrentHourSnapshot?,
+        val emergingSurges: List<EmergingSurgeItem>
+    )
+
     private data class NeuralMetaBundle(
         val isTraining: Boolean,
         val isBootstrapping: Boolean,
         val liveContext: LiveDeviceContext,
         val riskPercent: Int,
         val curve: List<Float>,
+        val curvePoints: List<HourlyCurvePoint>,
+        val currentHourSnapshot: CurrentHourSnapshot?,
+        val emergingSurges: List<EmergingSurgeItem>,
         val attributions: List<com.example.neural.FeatureAttribution>,
         val insights: List<String>
     )

@@ -2,7 +2,6 @@ package com.example.domain
 
 import android.content.Context
 import com.example.data.local.AccessDatabase
-import com.example.data.local.NeuralContextState
 import com.example.data.local.NeuralEventSource
 import com.example.data.local.NeuralMaturityStage
 import com.example.data.local.NeuralModelSnapshot
@@ -10,14 +9,14 @@ import com.example.data.local.NeuralOutcome
 import com.example.data.local.NeuralPlaceTag
 import com.example.data.local.NeuralTrigger
 import com.example.data.local.UrgeTelemetryEvent
+import com.example.neural.CurrentHourSnapshot
 import com.example.neural.DeviceContextClassifier
+import com.example.neural.EmergingSurgeItem
 import com.example.neural.FeatureAttribution
-import com.example.neural.FeatureEncoder
+import com.example.neural.HourLiveStatus
+import com.example.neural.HourlyCurvePoint
 import com.example.neural.LiveDeviceContext
-import com.example.neural.PatternInsightAnalyzer
-import com.example.neural.TrainingResult
-import com.example.neural.UrgeNeuralNetwork
-import com.example.neural.WeightedSample
+import com.example.neural.PatternHourlyEngine
 import com.example.service.UsageStatsTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -26,8 +25,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.UUID
-import kotlin.math.exp
-import kotlin.math.ln
 
 class NeuralRepository(
     context: Context,
@@ -36,55 +33,62 @@ class NeuralRepository(
     private val appContext = context.applicationContext
     private val neuralDao = database.neuralDao()
     private val accessDao = database.accessDao()
-    private val encoder = FeatureEncoder()
-    private val analyzer = PatternInsightAnalyzer()
-    private val network = UrgeNeuralNetwork()
-    private val trainMutex = Mutex()
+    private val engine = PatternHourlyEngine()
+    private val engineMutex = Mutex()
 
     @Volatile
-    private var weightsLoaded = false
+    private var stateLoaded = false
 
     val recentEventsFlow: Flow<List<UrgeTelemetryEvent>> = neuralDao.observeRecentEvents()
     val modelSnapshotFlow: Flow<NeuralModelSnapshot?> = neuralDao.observeModelSnapshot()
 
     suspend fun ensureNetworkLoaded() = withContext(Dispatchers.IO) {
-        if (weightsLoaded) return@withContext
-        val snapshot = neuralDao.getModelSnapshot()
-        if (snapshot != null && snapshot.weightsJson.isNotBlank() &&
-            snapshot.architecture == ARCHITECTURE_ID
-        ) {
-            network.deserializeWeights(snapshot.weightsJson)
-        } else {
-            val base = snapshot ?: NeuralModelSnapshot(id = 1)
-            neuralDao.upsertModelSnapshot(
-                base.copy(
-                    id = 1,
-                    architecture = ARCHITECTURE_ID,
-                    weightsJson = network.serializeWeights(),
-                    maturityStage = base.maturityStage.ifBlank { NeuralMaturityStage.OBSERVING.name }
-                )
-            )
+        if (stateLoaded) return@withContext
+        engineMutex.withLock {
+            if (stateLoaded) return@withLock
+            ensureLoadedLocked()
         }
-        weightsLoaded = true
+    }
+
+    private suspend fun ensureLoadedLocked() {
+        val now = System.currentTimeMillis()
+        val snapshot = neuralDao.getModelSnapshot()
+        val loadedV2 = snapshot != null &&
+            snapshot.architecture == ARCHITECTURE_ID &&
+            snapshot.weightsJson.isNotBlank() &&
+            engine.deserializeState(snapshot.weightsJson)
+
+        if (loadedV2) {
+            val beforeJson = snapshot!!.weightsJson
+            engine.advanceToTime(now)
+            val afterJson = engine.serializeState()
+            if (afterJson != beforeJson) {
+                persistEngineSnapshotLocked(now = now)
+            }
+        } else {
+            // Upgrade from legacy MLP or cold start: rebuild via chronological day-by-day replay
+            rebuildChronologicallyLocked(now = now)
+        }
+        stateLoaded = true
     }
 
     /**
      * One-time idempotent cold-start bootstrapper.
-     * Ingests up to 7 days of real UsageStatsManager sessions (social urges + quick resists + clean
-     * non-distracting active hours) so the model starts calibrated automatically on Day 1.
+     * Ingests up to 7 days of real UsageStatsManager sessions (using verbatim DeviceContextClassifier)
+     * and replays them chronologically day-by-day through PatternHourlyEngine's consolidation pipeline.
      */
     suspend fun bootstrapFromHistoryIfNeeded(): Boolean = withContext(Dispatchers.IO) {
-        trainMutex.withLock {
-            ensureNetworkLoaded()
+        engineMutex.withLock {
+            ensureLoadedLocked()
             val snap = neuralDao.getModelSnapshot() ?: NeuralModelSnapshot()
             if (snap.bootstrapCompleted) return@withLock false
 
+            val now = System.currentTimeMillis()
             val hasUsageAccess = UsageStatsTracker.hasUsageStatsPermission(appContext)
             if (!hasUsageAccess) {
-                // If user already accumulated real passive events without Usage Access, run calibration anyway
                 val existingCount = neuralDao.getEventCount()
-                if (existingCount >= 4) {
-                    runTrainingLocked(forceFull = true, forceIncremental = false)
+                if (existingCount > 0) {
+                    rebuildChronologicallyLocked(now = now)
                 }
                 return@withLock false
             }
@@ -100,7 +104,6 @@ class NeuralRepository(
                 maxSignals = MAX_BOOTSTRAP_EVENTS
             )
 
-            val now = System.currentTimeMillis()
             val eventsToInsert = historicalSignals.map { sig ->
                 val cal = Calendar.getInstance().apply { timeInMillis = sig.timestampMs }
                 val hour = cal.get(Calendar.HOUR_OF_DAY)
@@ -161,7 +164,7 @@ class NeuralRepository(
             )
             neuralDao.upsertModelSnapshot(updatedSnap)
 
-            runTrainingLocked(forceFull = true, forceIncremental = false)
+            rebuildChronologicallyLocked(now = now)
             eventsToInsert.isNotEmpty()
         }
     }
@@ -176,38 +179,69 @@ class NeuralRepository(
         strictModeActive: Boolean,
         note: String = ""
     ): UrgeTelemetryEvent = withContext(Dispatchers.IO) {
-        ensureNetworkLoaded()
-        val now = System.currentTimeMillis()
-        val gapMinutes = computeGapSinceLastUrgeMinutes(now)
-        val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
-        val cal = Calendar.getInstance().apply { timeInMillis = now }
-        val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            val now = System.currentTimeMillis()
+            val gapMinutes = computeGapSinceLastUrgeMinutes(now)
+            val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
+            val cal = Calendar.getInstance().apply { timeInMillis = now }
+            val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
 
-        val event = UrgeTelemetryEvent(
-            id = UUID.randomUUID().toString(),
-            timestampMs = now,
-            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
-            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
-            targetPackage = targetPackage,
-            targetDisplayName = targetDisplayName,
-            placeTag = NeuralPlaceTag.UNTAGGED.name,
-            coarseAreaLabel = "",
-            trigger = trigger.name,
-            sessionDurationSeconds = sessionDurationSeconds,
-            gapMinutes = gapMinutes,
-            burst60m = burst60m,
-            urgeIntensity = urgeIntensity.coerceIn(1, 5),
-            outcome = outcome.name,
-            strictModeActive = strictModeActive,
-            source = NeuralEventSource.MANUAL_JOURNAL.name,
-            note = note,
-            contextState = liveCtx.contextState.name,
-            isCharging = liveCtx.isCharging,
-            appSwitchCount5m = liveCtx.appSwitchesLast5m
-        )
+            val rawEvent = UrgeTelemetryEvent(
+                id = UUID.randomUUID().toString(),
+                timestampMs = now,
+                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+                targetPackage = targetPackage,
+                targetDisplayName = targetDisplayName,
+                placeTag = NeuralPlaceTag.UNTAGGED.name,
+                coarseAreaLabel = "",
+                trigger = trigger.name,
+                sessionDurationSeconds = sessionDurationSeconds,
+                gapMinutes = gapMinutes,
+                burst60m = burst60m,
+                urgeIntensity = urgeIntensity.coerceIn(1, 5),
+                outcome = outcome.name,
+                strictModeActive = strictModeActive,
+                source = NeuralEventSource.MANUAL_JOURNAL.name,
+                note = note,
+                contextState = liveCtx.contextState.name,
+                isCharging = liveCtx.isCharging,
+                appSwitchCount5m = liveCtx.appSwitchesLast5m
+            )
 
-        persistAndAutoLearn(event = event, forceIncremental = true)
-        event
+            val monitored = getMonitoredPackagesLocked()
+            val result = engine.ingestEvent(
+                event = rawEvent,
+                monitoredPackages = monitored,
+                wasBlockedHint = outcome == NeuralOutcome.BLOCKED,
+                wasImpulseBorrowHint = false
+            )
+
+            val taggedNote = if (result.deduplicatedWithRecent) {
+                if (note.isBlank()) {
+                    result.mergedTriggerNote ?: "Merged with recent shield block"
+                } else {
+                    "$note • merged with shield block"
+                }
+            } else {
+                note
+            }
+            val taggedEvent = rawEvent.copy(
+                note = taggedNote,
+                patternStatus = if (result.deduplicatedWithRecent) {
+                    "DEDUP_MERGED"
+                } else {
+                    result.statusAtIngest.name
+                },
+                isOutOfPattern = result.isOutOfPattern
+            )
+
+            neuralDao.upsertEvent(taggedEvent)
+            neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            persistEngineSnapshotLocked(now = now)
+            taggedEvent
+        }
     }
 
     suspend fun recordBackgroundVisit(
@@ -218,373 +252,283 @@ class NeuralRepository(
         strictModeActive: Boolean,
         wasImpulseBorrow: Boolean = false
     ) = withContext(Dispatchers.IO) {
-        ensureNetworkLoaded()
-        val now = System.currentTimeMillis()
-        val gapMinutes = computeGapSinceLastUrgeMinutes(now)
-        val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
-        val cal = Calendar.getInstance().apply { timeInMillis = now }
-        val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            val now = System.currentTimeMillis()
+            val gapMinutes = computeGapSinceLastUrgeMinutes(now)
+            val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
+            val cal = Calendar.getInstance().apply { timeInMillis = now }
+            val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
 
-        val outcome = when {
-            wasBlocked -> NeuralOutcome.BLOCKED
-            wasImpulseBorrow || durationSeconds >= 45 -> NeuralOutcome.SCROLLED
-            else -> NeuralOutcome.RESISTED
-        }
+            val outcome = when {
+                wasBlocked -> NeuralOutcome.BLOCKED
+                wasImpulseBorrow || durationSeconds >= 45 -> NeuralOutcome.SCROLLED
+                else -> NeuralOutcome.RESISTED
+            }
 
-        // Online false-negative sensitivity tuning: if a substantial unpredicted scroll binge (>= 3m)
-        // slipped below our threshold while Armed, tighten sensitivity slightly (-0.01f).
-        if (!wasBlocked && durationSeconds >= 180) {
-            val snap = neuralDao.getModelSnapshot()
-            if (snap != null && snap.maturityStage == NeuralMaturityStage.READY.name) {
-                val predicted = predictCurrentRisk(packageName)
-                if (predicted < snap.effectiveThreshold) {
-                    val nextOffset = (snap.thresholdOffset - 0.01f).coerceIn(-MAX_THRESHOLD_OFFSET, MAX_THRESHOLD_OFFSET)
-                    neuralDao.upsertModelSnapshot(snap.copy(thresholdOffset = nextOffset))
+            // Online false-negative sensitivity tuning for substantial unpredicted binges
+            if (!wasBlocked && durationSeconds >= 180) {
+                val snap = neuralDao.getModelSnapshot()
+                if (snap != null && snap.maturityStage == NeuralMaturityStage.READY.name) {
+                    val predicted = engine.predictCurrentRisk(now)
+                    if (predicted < snap.effectiveThreshold) {
+                        val nextOffset = (snap.thresholdOffset - 0.01f).coerceIn(-MAX_THRESHOLD_OFFSET, MAX_THRESHOLD_OFFSET)
+                        neuralDao.upsertModelSnapshot(snap.copy(thresholdOffset = nextOffset))
+                    }
                 }
             }
+
+            val rawEvent = UrgeTelemetryEvent(
+                id = UUID.randomUUID().toString(),
+                timestampMs = now,
+                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+                targetPackage = packageName,
+                targetDisplayName = displayName,
+                placeTag = NeuralPlaceTag.UNTAGGED.name,
+                coarseAreaLabel = "",
+                trigger = NeuralTrigger.AUTO_SIGNAL.name,
+                sessionDurationSeconds = durationSeconds,
+                gapMinutes = gapMinutes,
+                burst60m = burst60m,
+                urgeIntensity = when {
+                    wasImpulseBorrow -> 5
+                    wasBlocked || durationSeconds >= 180 -> 4
+                    outcome.isPositiveUrge -> 3
+                    else -> 1
+                },
+                outcome = outcome.name,
+                strictModeActive = strictModeActive,
+                source = NeuralEventSource.AUTO_BACKGROUND.name,
+                note = if (wasImpulseBorrow) "2× Vault impulse borrow" else "",
+                contextState = liveCtx.contextState.name,
+                isCharging = liveCtx.isCharging,
+                appSwitchCount5m = liveCtx.appSwitchesLast5m
+            )
+
+            val monitored = getMonitoredPackagesLocked()
+            val result = engine.ingestEvent(
+                event = rawEvent,
+                monitoredPackages = monitored,
+                wasBlockedHint = wasBlocked,
+                wasImpulseBorrowHint = wasImpulseBorrow
+            )
+
+            // Do not pollute telemetry log with filtered non-compulsive utility opens
+            if (result.filteredAsUtility) {
+                persistEngineSnapshotLocked(now = now)
+                return@withLock
+            }
+
+            val taggedEvent = rawEvent.copy(
+                patternStatus = if (result.deduplicatedWithRecent) {
+                    "DEDUP_MERGED"
+                } else {
+                    result.statusAtIngest.name
+                },
+                isOutOfPattern = result.isOutOfPattern
+            )
+            neuralDao.upsertEvent(taggedEvent)
+            neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            persistEngineSnapshotLocked(now = now)
         }
-
-        val event = UrgeTelemetryEvent(
-            id = UUID.randomUUID().toString(),
-            timestampMs = now,
-            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
-            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
-            targetPackage = packageName,
-            targetDisplayName = displayName,
-            placeTag = NeuralPlaceTag.UNTAGGED.name,
-            coarseAreaLabel = "",
-            trigger = NeuralTrigger.AUTO_SIGNAL.name,
-            sessionDurationSeconds = durationSeconds,
-            gapMinutes = gapMinutes,
-            burst60m = burst60m,
-            urgeIntensity = when {
-                wasImpulseBorrow -> 5
-                wasBlocked || durationSeconds >= 180 -> 4
-                outcome.isPositiveUrge -> 3
-                else -> 1
-            },
-            outcome = outcome.name,
-            strictModeActive = strictModeActive,
-            source = NeuralEventSource.AUTO_BACKGROUND.name,
-            note = if (wasImpulseBorrow) "2× Vault impulse borrow" else "",
-            contextState = liveCtx.contextState.name,
-            isCharging = liveCtx.isCharging,
-            appSwitchCount5m = liveCtx.appSwitchesLast5m
-        )
-
-        persistAndAutoLearn(event = event, forceIncremental = false)
     }
 
-    /**
-     * Records natural positive focus milestones (completed Focus Lockdowns, early banked windows)
-     * as balanced negative ("calm/resisted") training examples.
-     */
     suspend fun recordCalmMilestone(
         label: String,
         durationSeconds: Int,
         strictModeActive: Boolean
     ) = withContext(Dispatchers.IO) {
-        ensureNetworkLoaded()
-        val now = System.currentTimeMillis()
-        val gapMinutes = computeGapSinceLastUrgeMinutes(now)
-        val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
-        val cal = Calendar.getInstance().apply { timeInMillis = now }
-        val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            val now = System.currentTimeMillis()
+            val gapMinutes = computeGapSinceLastUrgeMinutes(now)
+            val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
+            val cal = Calendar.getInstance().apply { timeInMillis = now }
+            val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
 
-        val event = UrgeTelemetryEvent(
-            id = UUID.randomUUID().toString(),
-            timestampMs = now,
-            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
-            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
-            targetPackage = "",
-            targetDisplayName = label,
-            placeTag = NeuralPlaceTag.UNTAGGED.name,
-            coarseAreaLabel = "",
-            trigger = NeuralTrigger.AUTO_SIGNAL.name,
-            sessionDurationSeconds = durationSeconds,
-            gapMinutes = gapMinutes,
-            burst60m = burst60m,
-            urgeIntensity = 1,
-            outcome = NeuralOutcome.RESISTED.name,
-            strictModeActive = strictModeActive,
-            source = NeuralEventSource.AUTO_BACKGROUND.name,
-            note = "",
-            contextState = liveCtx.contextState.name,
-            isCharging = liveCtx.isCharging,
-            appSwitchCount5m = liveCtx.appSwitchesLast5m
-        )
+            val rawEvent = UrgeTelemetryEvent(
+                id = UUID.randomUUID().toString(),
+                timestampMs = now,
+                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+                targetPackage = "",
+                targetDisplayName = label,
+                placeTag = NeuralPlaceTag.UNTAGGED.name,
+                coarseAreaLabel = "",
+                trigger = NeuralTrigger.AUTO_SIGNAL.name,
+                sessionDurationSeconds = durationSeconds,
+                gapMinutes = gapMinutes,
+                burst60m = burst60m,
+                urgeIntensity = 1,
+                outcome = NeuralOutcome.RESISTED.name,
+                strictModeActive = strictModeActive,
+                source = NeuralEventSource.AUTO_BACKGROUND.name,
+                note = "",
+                contextState = liveCtx.contextState.name,
+                isCharging = liveCtx.isCharging,
+                appSwitchCount5m = liveCtx.appSwitchesLast5m
+            )
 
-        persistAndAutoLearn(event = event, forceIncremental = false)
+            val result = engine.ingestEvent(rawEvent, getMonitoredPackagesLocked())
+            val taggedEvent = rawEvent.copy(
+                patternStatus = result.statusAtIngest.name,
+                isOutOfPattern = false
+            )
+            neuralDao.upsertEvent(taggedEvent)
+            neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            persistEngineSnapshotLocked(now = now)
+        }
     }
 
     /**
-     * Passively samples clean, distraction-free active hours (when screen is interactive and
-     * at least 45m have passed since any urge event and 60m since the previous clean sample).
+     * Marks the active hour as device-active when interactive, consolidates any completed
+     * clock hour, and logs a clean active hour once per 60m when distraction-free.
      */
     suspend fun maybeRecordCleanActiveHour(strictModeActive: Boolean): Boolean = withContext(Dispatchers.IO) {
-        ensureNetworkLoaded()
-        val now = System.currentTimeMillis()
-        val gapMinutes = computeGapSinceLastUrgeMinutes(now)
-        val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
-        if (!liveCtx.isInteractive) return@withContext false
-        if (gapMinutes < 45f) return@withContext false
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            val now = System.currentTimeMillis()
+            val gapMinutes = computeGapSinceLastUrgeMinutes(now)
+            val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
+            if (!liveCtx.isInteractive) return@withLock false
 
-        val snap = neuralDao.getModelSnapshot() ?: NeuralModelSnapshot()
-        if (now - snap.lastCleanSampleMs < CLEAN_SAMPLE_INTERVAL_MS) return@withContext false
+            // Always mark current hour device-active so clean active hours can decay properly on rollover
+            engine.markDeviceActive(now)
 
-        neuralDao.upsertModelSnapshot(snap.copy(lastCleanSampleMs = now))
+            if (gapMinutes < 45f) {
+                persistEngineSnapshotLocked(now = now)
+                return@withLock false
+            }
 
-        val cal = Calendar.getInstance().apply { timeInMillis = now }
-        val event = UrgeTelemetryEvent(
-            id = UUID.randomUUID().toString(),
-            timestampMs = now,
-            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
-            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
-            targetPackage = "",
-            targetDisplayName = "Clean Focus Hour",
-            placeTag = NeuralPlaceTag.UNTAGGED.name,
-            coarseAreaLabel = "",
-            trigger = NeuralTrigger.AUTO_SIGNAL.name,
-            sessionDurationSeconds = 3600,
-            gapMinutes = gapMinutes,
-            burst60m = 0,
-            urgeIntensity = 1,
-            outcome = NeuralOutcome.CALM_CHECKIN.name,
-            strictModeActive = strictModeActive,
-            source = NeuralEventSource.AUTO_BACKGROUND.name,
-            note = "",
-            contextState = liveCtx.contextState.name,
-            isCharging = liveCtx.isCharging,
-            appSwitchCount5m = liveCtx.appSwitchesLast5m
-        )
-        persistAndAutoLearn(event = event, forceIncremental = false)
-        true
+            val snap = neuralDao.getModelSnapshot() ?: NeuralModelSnapshot()
+            if (now - snap.lastCleanSampleMs < CLEAN_SAMPLE_INTERVAL_MS) {
+                persistEngineSnapshotLocked(now = now)
+                return@withLock false
+            }
+
+            neuralDao.upsertModelSnapshot(snap.copy(lastCleanSampleMs = now))
+
+            val cal = Calendar.getInstance().apply { timeInMillis = now }
+            val rawEvent = UrgeTelemetryEvent(
+                id = UUID.randomUUID().toString(),
+                timestampMs = now,
+                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+                targetPackage = "",
+                targetDisplayName = "Clean Focus Hour",
+                placeTag = NeuralPlaceTag.UNTAGGED.name,
+                coarseAreaLabel = "",
+                trigger = NeuralTrigger.AUTO_SIGNAL.name,
+                sessionDurationSeconds = 3600,
+                gapMinutes = gapMinutes,
+                burst60m = 0,
+                urgeIntensity = 1,
+                outcome = NeuralOutcome.CALM_CHECKIN.name,
+                strictModeActive = strictModeActive,
+                source = NeuralEventSource.AUTO_BACKGROUND.name,
+                note = "",
+                contextState = liveCtx.contextState.name,
+                isCharging = liveCtx.isCharging,
+                appSwitchCount5m = liveCtx.appSwitchesLast5m
+            )
+
+            val result = engine.ingestEvent(rawEvent, getMonitoredPackagesLocked())
+            neuralDao.upsertEvent(
+                rawEvent.copy(
+                    patternStatus = result.statusAtIngest.name,
+                    isOutOfPattern = false
+                )
+            )
+            neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            persistEngineSnapshotLocked(now = now)
+            true
+        }
     }
 
-    /**
-     * Closes the online feedback loop when a proactive Neural Auto-Guard overlay is shown.
-     * - dismissedAsFalseAlarm = true: user chose "Not an urge • Continue" -> logs calm signal &
-     *   gently relaxes threshold (+0.015f) to reduce noise.
-     * - dismissedAsFalseAlarm = false: user tapped "Return to Calm" -> logs resisted win.
-     */
     suspend fun recordProtectionFeedback(
         packageName: String,
         displayName: String,
         dismissedAsFalseAlarm: Boolean,
         strictModeActive: Boolean
     ) = withContext(Dispatchers.IO) {
-        ensureNetworkLoaded()
-        val now = System.currentTimeMillis()
-        val gapMinutes = computeGapSinceLastUrgeMinutes(now)
-        val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
-        val cal = Calendar.getInstance().apply { timeInMillis = now }
-        val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            val now = System.currentTimeMillis()
+            val gapMinutes = computeGapSinceLastUrgeMinutes(now)
+            val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
+            val cal = Calendar.getInstance().apply { timeInMillis = now }
+            val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
 
-        if (dismissedAsFalseAlarm) {
-            val snap = neuralDao.getModelSnapshot()
-            if (snap != null) {
-                val nextOffset = (snap.thresholdOffset + 0.015f).coerceIn(-MAX_THRESHOLD_OFFSET, MAX_THRESHOLD_OFFSET)
-                neuralDao.upsertModelSnapshot(snap.copy(thresholdOffset = nextOffset))
+            if (dismissedAsFalseAlarm) {
+                val snap = neuralDao.getModelSnapshot()
+                if (snap != null) {
+                    val nextOffset = (snap.thresholdOffset + 0.015f).coerceIn(-MAX_THRESHOLD_OFFSET, MAX_THRESHOLD_OFFSET)
+                    neuralDao.upsertModelSnapshot(snap.copy(thresholdOffset = nextOffset))
+                }
             }
-        }
 
-        val event = UrgeTelemetryEvent(
-            id = UUID.randomUUID().toString(),
-            timestampMs = now,
-            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
-            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
-            targetPackage = packageName,
-            targetDisplayName = displayName,
-            placeTag = NeuralPlaceTag.UNTAGGED.name,
-            coarseAreaLabel = "",
-            trigger = NeuralTrigger.AUTO_SIGNAL.name,
-            sessionDurationSeconds = 0,
-            gapMinutes = gapMinutes,
-            burst60m = burst60m,
-            urgeIntensity = if (dismissedAsFalseAlarm) 1 else 2,
-            outcome = if (dismissedAsFalseAlarm) NeuralOutcome.CALM_CHECKIN.name else NeuralOutcome.RESISTED.name,
-            strictModeActive = strictModeActive,
-            source = NeuralEventSource.AUTO_BACKGROUND.name,
-            note = if (dismissedAsFalseAlarm) "Marked calm • threshold relaxed" else "Paused by Neural Guard",
-            contextState = liveCtx.contextState.name,
-            isCharging = liveCtx.isCharging,
-            appSwitchCount5m = liveCtx.appSwitchesLast5m
-        )
-        persistAndAutoLearn(event = event, forceIncremental = true)
+            val rawEvent = UrgeTelemetryEvent(
+                id = UUID.randomUUID().toString(),
+                timestampMs = now,
+                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+                targetPackage = packageName,
+                targetDisplayName = displayName,
+                placeTag = NeuralPlaceTag.UNTAGGED.name,
+                coarseAreaLabel = "",
+                trigger = NeuralTrigger.AUTO_SIGNAL.name,
+                sessionDurationSeconds = 0,
+                gapMinutes = gapMinutes,
+                burst60m = burst60m,
+                urgeIntensity = if (dismissedAsFalseAlarm) 1 else 2,
+                outcome = if (dismissedAsFalseAlarm) NeuralOutcome.CALM_CHECKIN.name else NeuralOutcome.RESISTED.name,
+                strictModeActive = strictModeActive,
+                source = NeuralEventSource.AUTO_BACKGROUND.name,
+                note = if (dismissedAsFalseAlarm) "Marked calm • threshold relaxed" else "Paused by Neural Guard",
+                contextState = liveCtx.contextState.name,
+                isCharging = liveCtx.isCharging,
+                appSwitchCount5m = liveCtx.appSwitchesLast5m
+            )
+
+            val result = engine.ingestEvent(rawEvent, getMonitoredPackagesLocked())
+            neuralDao.upsertEvent(
+                rawEvent.copy(
+                    patternStatus = result.statusAtIngest.name,
+                    isOutOfPattern = false
+                )
+            )
+            neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
+            persistEngineSnapshotLocked(now = now)
+        }
     }
 
     /**
-     * Periodic background maintenance check (called on app resume / tick) to guarantee
-     * continual full self-calibration at least every 12 hours when new data exists.
+     * Advances the per-clock-hour consolidation clock (e.g., on app resume or periodic tick).
+     * Consolidates any completed active clock hour without touching offline gap hours.
      */
     suspend fun runPeriodicMaintenanceIfDue(): Boolean = withContext(Dispatchers.IO) {
-        trainMutex.withLock {
-            ensureNetworkLoaded()
-            val snap = neuralDao.getModelSnapshot() ?: return@withLock false
+        engineMutex.withLock {
+            ensureLoadedLocked()
             val now = System.currentTimeMillis()
-            val dueByAge = snap.lastFullCalibrationMs == 0L ||
-                (now - snap.lastFullCalibrationMs) >= FULL_CALIBRATION_INTERVAL_MS
-            val hasNewData = snap.pendingNewSamples > 0 || snap.totalEpochs == 0
-            if (dueByAge && hasNewData) {
-                runTrainingLocked(forceFull = true, forceIncremental = false) != null
+            val before = engine.serializeState()
+            val liveCtx = DeviceContextClassifier.captureLiveContext(
+                appContext,
+                computeGapSinceLastUrgeMinutes(now),
+                now
+            )
+            engine.advanceToTime(now)
+            if (liveCtx.isInteractive) {
+                engine.markDeviceActive(now)
+            }
+            val after = engine.serializeState()
+            if (after != before) {
+                persistEngineSnapshotLocked(now = now)
+                true
             } else {
                 false
             }
         }
-    }
-
-    private suspend fun persistAndAutoLearn(
-        event: UrgeTelemetryEvent,
-        forceIncremental: Boolean
-    ) {
-        trainMutex.withLock {
-            neuralDao.upsertEvent(event)
-            neuralDao.pruneOldestBeyond(MAX_STORED_EVENTS)
-
-            val snap = neuralDao.getModelSnapshot() ?: NeuralModelSnapshot()
-            val nextPending = snap.pendingNewSamples + 1
-            neuralDao.upsertModelSnapshot(snap.copy(pendingNewSamples = nextPending))
-
-            val totalCount = neuralDao.getEventCount()
-            val now = System.currentTimeMillis()
-            val shouldFull = totalCount >= MIN_SAMPLES_FOR_READY && (
-                nextPending >= FULL_RETRAIN_SAMPLE_BATCH ||
-                    snap.lastFullCalibrationMs == 0L ||
-                    (now - snap.lastFullCalibrationMs) >= FULL_CALIBRATION_INTERVAL_MS ||
-                    snap.maturityStage != NeuralMaturityStage.READY.name
-                )
-            val shouldIncremental = forceIncremental || nextPending >= INCREMENTAL_SAMPLE_BATCH
-
-            if (shouldFull || shouldIncremental) {
-                runTrainingLocked(forceFull = shouldFull, forceIncremental = shouldIncremental)
-            } else {
-                // Keep snapshot counts fresh even between debounced training passes
-                val events = neuralDao.getAllEventsSnapshot()
-                val pos = events.count { it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name }
-                neuralDao.upsertModelSnapshot(
-                    snap.copy(
-                        totalSamples = events.size,
-                        positiveCount = pos,
-                        negativeCount = events.size - pos,
-                        pendingNewSamples = nextPending
-                    )
-                )
-            }
-        }
-    }
-
-    private suspend fun runTrainingLocked(
-        forceFull: Boolean,
-        forceIncremental: Boolean
-    ): TrainingResult? {
-        ensureNetworkLoaded()
-        val events = neuralDao.getAllEventsSnapshot()
-        val positiveCount = events.count {
-            it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name
-        }
-        val negativeCount = events.size - positiveCount
-        val currentSnap = neuralDao.getModelSnapshot() ?: NeuralModelSnapshot()
-        val now = System.currentTimeMillis()
-
-        if (events.size < 4 || positiveCount == 0 || negativeCount == 0) {
-            neuralDao.upsertModelSnapshot(
-                currentSnap.copy(
-                    architecture = ARCHITECTURE_ID,
-                    totalSamples = events.size,
-                    positiveCount = positiveCount,
-                    negativeCount = negativeCount,
-                    maturityStage = NeuralMaturityStage.OBSERVING.name,
-                    neuralAutoGuardEnabled = false,
-                    weightsJson = network.serializeWeights(),
-                    pendingNewSamples = 0,
-                    lastTrainedMs = now
-                )
-            )
-            return null
-        }
-
-        val sevenDaysAgo = now - 7L * 24L * 60L * 60_000L
-        val recent7d = events.filter { it.timestampMs >= sevenDaysAgo }
-        val rollingRate = if (recent7d.isNotEmpty()) {
-            recent7d.count {
-                it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name
-            }.toFloat() / recent7d.size.toFloat()
-        } else {
-            0.5f
-        }
-
-        val decayRate = ln(2.0) / RECENCY_HALF_LIFE_DAYS
-        val weightedDataset = events.map { ev ->
-            val x = encoder.encode(ev, rollingRate)
-            val y = if (ev.outcome == NeuralOutcome.SCROLLED.name || ev.outcome == NeuralOutcome.BLOCKED.name) {
-                1f
-            } else {
-                0f
-            }
-            val ageDays = ((now - ev.timestampMs).coerceAtLeast(0L) / 86_400_000.0)
-            val recencyWeight = exp(-ageDays * decayRate).toFloat().coerceIn(0.25f, 1.0f)
-            val sourceMultiplier = when (ev.source) {
-                NeuralEventSource.BOOTSTRAP.name -> 0.65f
-                NeuralEventSource.MANUAL_JOURNAL.name -> 1.25f
-                else -> 1.0f
-            }
-            WeightedSample(features = x, label = y, weight = recencyWeight * sourceMultiplier)
-        }
-
-        val isFullPass = forceFull || !forceIncremental
-        val result = network.trainWeighted(
-            dataset = weightedDataset,
-            epochs = if (isFullPass) FULL_CALIBRATION_EPOCHS else INCREMENTAL_EPOCHS,
-            learningRate = if (isFullPass) 0.0025f else 0.0012f,
-            l2Lambda = 0.0002f,
-            validationSplit = 0.2f,
-            optimizeThreshold = isFullPass
-        )
-
-        val qualityMet = result.valAccuracy >= MIN_VAL_ACCURACY_FOR_READY ||
-            result.f05Score >= MIN_F05_FOR_READY
-
-        val newStage = when {
-            events.size < MIN_SAMPLES_FOR_READY ||
-                positiveCount < MIN_PER_CLASS_FOR_READY ||
-                negativeCount < MIN_PER_CLASS_FOR_READY -> NeuralMaturityStage.OBSERVING
-            !qualityMet -> NeuralMaturityStage.CALIBRATING
-            else -> NeuralMaturityStage.READY
-        }
-
-        // Auto-arm automatically once calibrated unless explicitly paused by the user in Settings
-        val autoGuardActive = newStage == NeuralMaturityStage.READY && !currentSnap.autoGuardPausedByUser
-
-        val nextThreshold = if (isFullPass) {
-            result.optimalThreshold.coerceIn(0.50f, 0.85f)
-        } else {
-            currentSnap.sensitivityThreshold.coerceIn(0.50f, 0.85f)
-        }
-        val nextOffset = if (isFullPass) 0f else currentSnap.thresholdOffset
-
-        neuralDao.upsertModelSnapshot(
-            currentSnap.copy(
-                architecture = ARCHITECTURE_ID,
-                weightsJson = network.serializeWeights(),
-                totalSamples = events.size,
-                positiveCount = positiveCount,
-                negativeCount = negativeCount,
-                totalEpochs = currentSnap.totalEpochs + result.epochsRun,
-                latestLoss = result.loss,
-                valAccuracy = result.valAccuracy,
-                validationPrecision = result.precision,
-                validationRecall = result.recall,
-                validationF05 = result.f05Score,
-                maturityStage = newStage.name,
-                neuralAutoGuardEnabled = autoGuardActive,
-                sensitivityThreshold = nextThreshold,
-                thresholdOffset = nextOffset,
-                pendingNewSamples = 0,
-                lastTrainedMs = now,
-                lastFullCalibrationMs = if (isFullPass) now else currentSnap.lastFullCalibrationMs
-            )
-        )
-        return result
     }
 
     suspend fun getLiveDeviceContext(): LiveDeviceContext = withContext(Dispatchers.IO) {
@@ -593,100 +537,87 @@ class NeuralRepository(
         DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
     }
 
-    suspend fun buildCurrentContextVector(targetPackage: String = "com.instagram.android"): FloatArray =
-        withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
-            val cal = Calendar.getInstance().apply { timeInMillis = now }
-            val hour = cal.get(Calendar.HOUR_OF_DAY)
-            val dow = cal.get(Calendar.DAY_OF_WEEK)
-
-            val gapMinutes = computeGapSinceLastUrgeMinutes(now)
-            val burst60m = neuralDao.getEventsInWindow(now - 60L * 60_000L, now).size
-
-            val sevenDaysAgo = now - 7L * 24L * 60L * 60_000L
-            val recent7d = neuralDao.getEventsAfter(sevenDaysAgo)
-            val rollingRate = if (recent7d.isNotEmpty()) {
-                recent7d.count {
-                    it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name
-                }.toFloat() / recent7d.size.toFloat()
-            } else {
-                0.5f
-            }
-
-            val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
-            val strictNow = accessDao.getUserStateSnapshot()?.strictModeEnabled == true
-
-            encoder.encodeRaw(
-                hourOfDay = hour,
-                dayOfWeek = dow,
-                gapMinutes = gapMinutes,
-                burst60m = burst60m,
-                sessionDurationSeconds = 60,
-                rolling7dUrgeRate = rollingRate,
-                contextState = liveCtx.contextState,
-                isCharging = liveCtx.isCharging,
-                appSwitchCount5m = liveCtx.appSwitchesLast5m,
-                trigger = NeuralTrigger.AUTO_SIGNAL.name,
-                strictModeActive = strictNow,
-                urgeIntensity = 3,
-                targetPackage = targetPackage
-            )
-        }
-
     suspend fun predictCurrentRisk(targetPackage: String = "com.instagram.android"): Float =
         withContext(Dispatchers.IO) {
-            ensureNetworkLoaded()
-            val eventsCount = neuralDao.getEventCount()
-            if (eventsCount < 4) return@withContext 0.15f
-            val ctx = buildCurrentContextVector(targetPackage)
-            network.forward(ctx)
+            engineMutex.withLock {
+                ensureLoadedLocked()
+                engine.predictCurrentRisk(System.currentTimeMillis())
+            }
         }
 
+    suspend fun getCurrentHourSnapshot(): CurrentHourSnapshot = withContext(Dispatchers.IO) {
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            engine.getCurrentHourSnapshot(System.currentTimeMillis())
+        }
+    }
+
+    suspend fun get24HourPoints(): List<HourlyCurvePoint> = withContext(Dispatchers.IO) {
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            engine.get24HourPoints(System.currentTimeMillis())
+        }
+    }
+
     suspend fun get24HourRiskCurve(): List<Float> = withContext(Dispatchers.IO) {
-        ensureNetworkLoaded()
-        val ctx = buildCurrentContextVector()
-        analyzer.generate24HourRiskCurve(network, ctx)
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            engine.get24HourRiskCurve(System.currentTimeMillis())
+        }
+    }
+
+    suspend fun getEmergingSurges(): List<EmergingSurgeItem> = withContext(Dispatchers.IO) {
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            engine.getEmergingSurges(System.currentTimeMillis())
+        }
     }
 
     suspend fun getFeatureAttributions(topK: Int = 3): List<FeatureAttribution> =
         withContext(Dispatchers.IO) {
-            ensureNetworkLoaded()
-            val ctx = buildCurrentContextVector()
-            analyzer.computeFeatureAttribution(network, ctx, topK)
+            engineMutex.withLock {
+                ensureLoadedLocked()
+                engine.getCurrentHourAttributions(System.currentTimeMillis(), topK)
+            }
         }
 
     suspend fun generateInsights(): List<String> = withContext(Dispatchers.IO) {
-        ensureNetworkLoaded()
-        val events = neuralDao.getAllEventsSnapshot()
-        val ctx = buildCurrentContextVector()
-        analyzer.generateInsights(events, network, ctx)
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            val events = neuralDao.getAllEventsSnapshot()
+            engine.generatePatternInsights(events, System.currentTimeMillis())
+        }
     }
 
     suspend fun setAutoGuardPaused(paused: Boolean) = withContext(Dispatchers.IO) {
-        val snap = neuralDao.getModelSnapshot() ?: NeuralModelSnapshot()
-        val isReady = snap.maturityStage == NeuralMaturityStage.READY.name
-        neuralDao.upsertModelSnapshot(
-            snap.copy(
-                autoGuardPausedByUser = paused,
-                neuralAutoGuardEnabled = isReady && !paused
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            val snap = neuralDao.getModelSnapshot() ?: NeuralModelSnapshot()
+            val isReady = snap.maturityStage == NeuralMaturityStage.READY.name
+            neuralDao.upsertModelSnapshot(
+                snap.copy(
+                    autoGuardPausedByUser = paused,
+                    neuralAutoGuardEnabled = isReady && !paused
+                )
             )
-        )
+        }
     }
 
     suspend fun resetLearnedModel() = withContext(Dispatchers.IO) {
-        trainMutex.withLock {
+        engineMutex.withLock {
             neuralDao.deleteAllEvents()
-            network.resetWeights()
-            weightsLoaded = true
+            engine.reset()
+            stateLoaded = true
             neuralDao.upsertModelSnapshot(
                 NeuralModelSnapshot(
                     id = 1,
                     architecture = ARCHITECTURE_ID,
-                    weightsJson = network.serializeWeights(),
+                    weightsJson = engine.serializeState(),
                     maturityStage = NeuralMaturityStage.OBSERVING.name,
                     bootstrapCompleted = false,
                     autoGuardPausedByUser = false,
-                    neuralAutoGuardEnabled = false
+                    neuralAutoGuardEnabled = false,
+                    sensitivityThreshold = DEFAULT_ALERT_THRESHOLD
                 )
             )
         }
@@ -694,10 +625,93 @@ class NeuralRepository(
     }
 
     suspend fun deleteEvent(eventId: String) = withContext(Dispatchers.IO) {
-        trainMutex.withLock {
+        engineMutex.withLock {
+            ensureLoadedLocked()
             neuralDao.deleteEvent(eventId)
-            runTrainingLocked(forceFull = true, forceIncremental = false)
+            rebuildChronologicallyLocked(now = System.currentTimeMillis())
         }
+    }
+
+    private suspend fun rebuildChronologicallyLocked(now: Long) {
+        val events = neuralDao.getAllEventsSnapshot()
+        val monitored = getMonitoredPackagesLocked()
+        val replayResults = engine.rebuildFromChronologicalEvents(
+            events = events,
+            nowMs = now,
+            monitoredPackages = monitored
+        )
+
+        // Backfill patternStatus / isOutOfPattern tags cleanly on migrated events
+        val updatedEvents = events.mapNotNull { ev ->
+            val res = replayResults[ev.id] ?: return@mapNotNull null
+            val desiredStatus = when {
+                res.deduplicatedWithRecent -> "DEDUP_MERGED"
+                else -> res.statusAtIngest.name
+            }
+            if (ev.patternStatus != desiredStatus || ev.isOutOfPattern != res.isOutOfPattern) {
+                ev.copy(patternStatus = desiredStatus, isOutOfPattern = res.isOutOfPattern)
+            } else {
+                null
+            }
+        }
+        if (updatedEvents.isNotEmpty()) {
+            neuralDao.upsertEvents(updatedEvents)
+        }
+
+        persistEngineSnapshotLocked(now = now, isFullRebuild = true)
+    }
+
+    private suspend fun persistEngineSnapshotLocked(
+        now: Long,
+        isFullRebuild: Boolean = false
+    ) {
+        val events = neuralDao.getAllEventsSnapshot()
+        val positiveCount = events.count {
+            it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name
+        }
+        val negativeCount = events.size - positiveCount
+        val currentSnap = neuralDao.getModelSnapshot() ?: NeuralModelSnapshot(
+            id = 1,
+            architecture = ARCHITECTURE_ID,
+            sensitivityThreshold = DEFAULT_ALERT_THRESHOLD
+        )
+
+        val activeDays = engine.getActiveDaysCount()
+        val activePatternHours = engine.getActivePatternHoursCount()
+        val newStage = when {
+            events.isEmpty() && activeDays == 0 -> NeuralMaturityStage.OBSERVING
+            engine.isCalibrating() -> NeuralMaturityStage.CALIBRATING
+            activePatternHours > 0 || events.size >= MIN_SAMPLES_FOR_READY -> NeuralMaturityStage.READY
+            else -> NeuralMaturityStage.CALIBRATING
+        }
+
+        val autoGuardActive = newStage == NeuralMaturityStage.READY && !currentSnap.autoGuardPausedByUser
+        val safeThreshold = currentSnap.sensitivityThreshold.coerceIn(0.50f, 0.85f)
+
+        neuralDao.upsertModelSnapshot(
+            currentSnap.copy(
+                id = 1,
+                architecture = ARCHITECTURE_ID,
+                weightsJson = engine.serializeState(),
+                totalSamples = events.size,
+                positiveCount = positiveCount,
+                negativeCount = negativeCount,
+                totalEpochs = activeDays,
+                latestLoss = 0f,
+                valAccuracy = if (activePatternHours > 0) 1f else (activeDays / 2f).coerceIn(0f, 1f),
+                maturityStage = newStage.name,
+                neuralAutoGuardEnabled = autoGuardActive,
+                sensitivityThreshold = safeThreshold,
+                pendingNewSamples = 0,
+                lastTrainedMs = now,
+                lastFullCalibrationMs = if (isFullRebuild) now else currentSnap.lastFullCalibrationMs
+            )
+        )
+    }
+
+    private suspend fun getMonitoredPackagesLocked(): Set<String> {
+        val rules = accessDao.getAppRulesSnapshot()
+        return rules.map { it.packageName }.toSet().ifEmpty { DEFAULT_MONITORED_PACKAGES }
     }
 
     private suspend fun computeGapSinceLastUrgeMinutes(nowMs: Long): Float {
@@ -717,20 +731,11 @@ class NeuralRepository(
     }
 
     companion object {
-        const val ARCHITECTURE_ID = "MLP_24_16_8_1_AUTO"
-        const val MIN_SAMPLES_FOR_READY = 12
-        const val MIN_PER_CLASS_FOR_READY = 4
-        const val MIN_VAL_ACCURACY_FOR_READY = 0.60f
-        const val MIN_F05_FOR_READY = 0.55f
-
+        const val ARCHITECTURE_ID = PatternHourlyEngine.ARCHITECTURE_ID
+        const val MIN_SAMPLES_FOR_READY = 6
+        private const val DEFAULT_ALERT_THRESHOLD = 0.60f
         private const val MAX_STORED_EVENTS = 1000
         private const val MAX_BOOTSTRAP_EVENTS = 120
-        private const val RECENCY_HALF_LIFE_DAYS = 14.0
-        private const val INCREMENTAL_SAMPLE_BATCH = 3
-        private const val FULL_RETRAIN_SAMPLE_BATCH = 8
-        private const val INCREMENTAL_EPOCHS = 8
-        private const val FULL_CALIBRATION_EPOCHS = 28
-        private const val FULL_CALIBRATION_INTERVAL_MS = 12L * 60L * 60_000L
         private const val CLEAN_SAMPLE_INTERVAL_MS = 60L * 60_000L
         private const val MAX_THRESHOLD_OFFSET = 0.08f
 
@@ -738,6 +743,7 @@ class NeuralRepository(
             "com.instagram.android",
             "com.google.android.youtube",
             "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
             "com.facebook.katana",
             "com.snapchat.android",
             "com.twitter.android",
