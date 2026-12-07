@@ -1,0 +1,191 @@
+{
+  "backend": "pure_python_mirror",
+  "config": {
+    "seed": 7,
+    "lr": 0.0052,
+    "l2": 0.00025,
+    "soft_mix": 0.6,
+    "batch_size": 12
+  },
+  "bestEpoch": 29,
+  "optimalThreshold": 0.54,
+  "valMetrics": {
+    "threshold": 0.54,
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f05": 1.0,
+    "brier": 0.01012,
+    "bce": 0.08325,
+    "tp": 112,
+    "fp": 0,
+    "tn": 84,
+    "fn": 0
+  },
+  "testMetrics": {
+    "threshold": 0.54,
+    "accuracy": 0.9949,
+    "precision": 1.0,
+    "recall": 0.9912,
+    "f05": 0.9982,
+    "brier": 0.00962,
+    "bce": 0.07967,
+    "tp": 112,
+    "fp": 0,
+    "tn": 84,
+    "fn": 1
+  },
+  "curve24hParity": {
+    "pearsonR": 0.9976,
+    "maePercent": 6.21,
+    "minActiveHourPercent": 66.84,
+    "maxQuietHourPercent": 4.41,
+    "perfectPeakQuietSeparation": true,
+    "curve": [
+      {
+        "hour": 0,
+        "mlpPercent": 3.49,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 1,
+        "mlpPercent": 3.39,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 2,
+        "mlpPercent": 3.27,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 3,
+        "mlpPercent": 3.12,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 4,
+        "mlpPercent": 3.34,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 5,
+        "mlpPercent": 3.3,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 6,
+        "mlpPercent": 3.28,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 7,
+        "mlpPercent": 66.84,
+        "gtPercent": 47,
+        "isActive": true
+      },
+      {
+        "hour": 8,
+        "mlpPercent": 3.35,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 9,
+        "mlpPercent": 2.93,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 10,
+        "mlpPercent": 3.03,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 11,
+        "mlpPercent": 3.16,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 12,
+        "mlpPercent": 3.29,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 13,
+        "mlpPercent": 90.71,
+        "gtPercent": 61,
+        "isActive": true
+      },
+      {
+        "hour": 14,
+        "mlpPercent": 3.57,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 15,
+        "mlpPercent": 3.69,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 16,
+        "mlpPercent": 3.74,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 17,
+        "mlpPercent": 3.78,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 18,
+        "mlpPercent": 4.39,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 19,
+        "mlpPercent": 4.41,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 20,
+        "mlpPercent": 4.05,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 21,
+        "mlpPercent": 92.43,
+        "gtPercent": 64,
+        "isActive": true
+      },
+      {
+        "hour": 22,
+        "mlpPercent": 3.97,
+        "gtPercent": 6,
+        "isActive": false
+      },
+      {
+        "hour": 23,
+        "mlpPercent": 93.66,
+        "gtPercent": 72,
+        "isActive": true
+      }
+    ]
+  }
+}
