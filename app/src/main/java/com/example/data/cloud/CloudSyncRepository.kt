@@ -4,8 +4,15 @@ import android.content.Context
 import com.example.R
 import com.example.data.local.DailyWellbeingEntity
 import com.example.data.local.MonitoredAppRuleEntity
+import com.example.data.local.NeuralContextState
+import com.example.data.local.NeuralEventSource
+import com.example.data.local.NeuralMaturityStage
+import com.example.data.local.NeuralModelSnapshot
+import com.example.data.local.NeuralOutcome
+import com.example.data.local.NeuralTrigger
 import com.example.data.local.ScrollScheduleEntity
 import com.example.data.local.TimeVaultEntryEntity
+import com.example.data.local.UrgeTelemetryEvent
 import com.example.data.local.UserWellbeingStateEntity
 import com.example.data.local.VaultEntryType
 import com.google.firebase.Firebase
@@ -24,7 +31,9 @@ data class CloudPullBundle(
     val appRules: List<CloudAppRule>,
     val schedules: List<CloudScrollSchedule>,
     val dailyRecords: List<CloudDailyRecord>,
-    val vaultEntries: List<CloudVaultEntry>
+    val vaultEntries: List<CloudVaultEntry>,
+    val neuralEvents: List<CloudNeuralTelemetryEvent> = emptyList(),
+    val neuralModel: CloudNeuralModelState? = null
 )
 
 class CloudSyncRepository(private val db: FirebaseFirestore) {
@@ -38,6 +47,11 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
     private val auth = Firebase.auth
 
     private val allowedVaultEntryTypes: Set<String> = VaultEntryType.entries.mapTo(mutableSetOf()) { it.name }
+    private val allowedTriggers: Set<String> = NeuralTrigger.entries.mapTo(mutableSetOf()) { it.name }
+    private val allowedOutcomes: Set<String> = NeuralOutcome.entries.mapTo(mutableSetOf()) { it.name }
+    private val allowedSources: Set<String> = NeuralEventSource.entries.mapTo(mutableSetOf()) { it.name }
+    private val allowedContexts: Set<String> = NeuralContextState.entries.mapTo(mutableSetOf()) { it.name }
+    private val allowedStages: Set<String> = NeuralMaturityStage.entries.mapTo(mutableSetOf()) { it.name }
 
     fun currentUserIdOrNull(): String? = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
 
@@ -51,7 +65,10 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
         rules: List<MonitoredAppRuleEntity>,
         schedules: List<ScrollScheduleEntity>,
         dailyRecords: List<DailyWellbeingEntity>,
-        vaultEntries: List<TimeVaultEntryEntity>
+        vaultEntries: List<TimeVaultEntryEntity>,
+        neuralEvents: List<UrgeTelemetryEvent> = emptyList(),
+        neuralModelSnapshot: NeuralModelSnapshot? = null,
+        mlpWeightsJson: String = ""
     ): Result<Unit> {
         var currentPath = "users/${currentUserIdOrNull() ?: "unauthenticated"}"
         return try {
@@ -65,7 +82,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 .filter { it.isNotEmpty() }
                 .take(20)
 
-            // Fetch existing remote snapshots in parallel (5 reads instead of ~80 serial reads)
+            // Fetch existing remote snapshots in parallel
             val (existingProfile, existingRuleIds, existingScheduleStatuses, existingDailyIds, existingVaultIds) =
                 coroutineScope {
                     val profileDeferred = async { userRef.get().await() }
@@ -91,6 +108,17 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                         vaultDeferred.await()
                     )
                 }
+
+            val existingNeuralIds = if (neuralEvents.isNotEmpty()) {
+                userRef.collection("neuralEvents").get().await().documents.mapTo(mutableSetOf()) { it.id }
+            } else {
+                emptySet()
+            }
+            val existingNeuralModel = if (neuralModelSnapshot != null) {
+                userRef.collection("neuralModels").document(ACTIVE_NEURAL_MODEL_DOC_ID).get().await()
+            } else {
+                null
+            }
 
             var batch: WriteBatch = db.batch()
             var opsInBatch = 0
@@ -280,8 +308,93 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 flushIfNeeded()
             }
 
+            for (ev in neuralEvents.takeLast(300)) {
+                val docId = sanitizeDocId(ev.id)
+                if (docId in existingNeuralIds) continue
+                val evRef = userRef.collection("neuralEvents").document(docId)
+                currentPath = evRef.path
+                batch.set(evRef, buildNeuralEventPayload(uid, ev))
+                opsInBatch++
+                flushIfNeeded()
+            }
+
+            if (neuralModelSnapshot != null) {
+                val modelRef = userRef.collection("neuralModels").document(ACTIVE_NEURAL_MODEL_DOC_ID)
+                currentPath = modelRef.path
+                if (existingNeuralModel?.exists() == true) {
+                    batch.update(modelRef, buildNeuralModelUpdatePayload(neuralModelSnapshot, mlpWeightsJson))
+                } else {
+                    batch.set(modelRef, buildNeuralModelCreatePayload(uid, neuralModelSnapshot, mlpWeightsJson))
+                }
+                opsInBatch++
+                flushIfNeeded()
+            }
+
             flushIfNeeded(force = true)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, currentPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushNeuralTrainingData(
+        events: List<UrgeTelemetryEvent>,
+        modelSnapshot: NeuralModelSnapshot?,
+        mlpWeightsJson: String
+    ): Result<Int> {
+        var currentPath = "users/${currentUserIdOrNull() ?: "unauthenticated"}/neuralEvents"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            val existingIds = if (events.isNotEmpty()) {
+                userRef.collection("neuralEvents").get().await().documents.mapTo(mutableSetOf()) { it.id }
+            } else {
+                emptySet()
+            }
+            val existingModel = if (modelSnapshot != null) {
+                userRef.collection("neuralModels").document(ACTIVE_NEURAL_MODEL_DOC_ID).get().await()
+            } else {
+                null
+            }
+
+            var batch: WriteBatch = db.batch()
+            var opsInBatch = 0
+            var uploadedCount = 0
+            suspend fun flushIfNeeded(force: Boolean = false) {
+                if (opsInBatch > 0 && (force || opsInBatch >= 400)) {
+                    batch.commit().await()
+                    batch = db.batch()
+                    opsInBatch = 0
+                }
+            }
+
+            for (ev in events.takeLast(300)) {
+                val docId = sanitizeDocId(ev.id)
+                if (docId in existingIds) continue
+                val evRef = userRef.collection("neuralEvents").document(docId)
+                currentPath = evRef.path
+                batch.set(evRef, buildNeuralEventPayload(uid, ev))
+                opsInBatch++
+                uploadedCount++
+                flushIfNeeded()
+            }
+
+            if (modelSnapshot != null) {
+                val modelRef = userRef.collection("neuralModels").document(ACTIVE_NEURAL_MODEL_DOC_ID)
+                currentPath = modelRef.path
+                if (existingModel?.exists() == true) {
+                    batch.update(modelRef, buildNeuralModelUpdatePayload(modelSnapshot, mlpWeightsJson))
+                } else {
+                    batch.set(modelRef, buildNeuralModelCreatePayload(uid, modelSnapshot, mlpWeightsJson))
+                }
+                opsInBatch++
+            }
+
+            flushIfNeeded(force = true)
+            Result.success(uploadedCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -296,7 +409,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
             val uid = requireUserId()
             val userRef = db.collection("users").document(uid)
             currentPath = userRef.path
-            val (profile, rules, schedules, dailyRecords, vaultEntries) = coroutineScope {
+            val (baseBundle, neuralEvents, neuralModel) = coroutineScope {
                 val profileDeferred = async {
                     val profileSnap = userRef.get().await()
                     if (profileSnap.exists()) {
@@ -322,22 +435,35 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                     userRef.collection("vaultEntries").get().await()
                         .toObjects(CloudVaultEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
-                Tuple5(
+                val neuralEventsDeferred = async {
+                    userRef.collection("neuralEvents").get().await()
+                        .toObjects(CloudNeuralTelemetryEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                val neuralModelDeferred = async {
+                    val snap = userRef.collection("neuralModels").document(ACTIVE_NEURAL_MODEL_DOC_ID).get().await()
+                    if (snap.exists()) {
+                        snap.toObject(CloudNeuralModelState::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                val base = Tuple5(
                     profileDeferred.await(),
                     rulesDeferred.await(),
                     schedulesDeferred.await(),
                     dailyDeferred.await(),
                     vaultDeferred.await()
                 )
+                Triple(base, neuralEventsDeferred.await(), neuralModelDeferred.await())
             }
 
             Result.success(
                 CloudPullBundle(
-                    profile = profile,
-                    appRules = rules,
-                    schedules = schedules,
-                    dailyRecords = dailyRecords,
-                    vaultEntries = vaultEntries
+                    profile = baseBundle.first,
+                    appRules = baseBundle.second,
+                    schedules = baseBundle.third,
+                    dailyRecords = baseBundle.fourth,
+                    vaultEntries = baseBundle.fifth,
+                    neuralEvents = neuralEvents,
+                    neuralModel = neuralModel
                 )
             )
         } catch (e: CancellationException) {
@@ -348,9 +474,97 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    private fun buildNeuralEventPayload(uid: String, ev: UrgeTelemetryEvent): Map<String, Any> {
+        val safeTrigger = if (ev.trigger in allowedTriggers) ev.trigger else NeuralTrigger.AUTO_SIGNAL.name
+        val safeOutcome = if (ev.outcome in allowedOutcomes) ev.outcome else NeuralOutcome.SCROLLED.name
+        val safeSource = if (ev.source in allowedSources) ev.source else NeuralEventSource.AUTO_BACKGROUND.name
+        val safeContext = if (ev.contextState in allowedContexts) ev.contextState else NeuralContextState.MIDDAY_BREAK.name
+        val safeGap = if (ev.gapMinutes.isFinite()) ev.gapMinutes.toDouble().coerceIn(0.0, 10080.0) else 0.0
+        return mapOf(
+            "userId" to uid,
+            "schemaVersion" to 1L,
+            "timestampMs" to ev.timestampMs.coerceAtLeast(0L),
+            "hourOfDay" to ev.hourOfDay.coerceIn(0, 23).toLong(),
+            "dayOfWeek" to ev.dayOfWeek.coerceIn(1, 7).toLong(),
+            "targetPackage" to ev.targetPackage.take(120),
+            "targetDisplayName" to ev.targetDisplayName.ifBlank { "Access Signal" }.take(60),
+            "trigger" to safeTrigger,
+            "sessionDurationSeconds" to ev.sessionDurationSeconds.coerceIn(0, 86400).toLong(),
+            "gapMinutes" to safeGap,
+            "burst60m" to ev.burst60m.coerceIn(0, 500).toLong(),
+            "urgeIntensity" to ev.urgeIntensity.coerceIn(1, 5).toLong(),
+            "outcome" to safeOutcome,
+            "strictModeActive" to ev.strictModeActive,
+            "source" to safeSource,
+            "contextState" to safeContext,
+            "isCharging" to ev.isCharging,
+            "appSwitchCount5m" to ev.appSwitchCount5m.coerceIn(0, 500).toLong(),
+            "patternStatus" to ev.patternStatus.take(40),
+            "isOutOfPattern" to ev.isOutOfPattern,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun buildNeuralModelCreatePayload(
+        uid: String,
+        snap: NeuralModelSnapshot,
+        mlpWeightsJson: String
+    ): Map<String, Any> {
+        val safeStage = if (snap.maturityStage in allowedStages) snap.maturityStage else NeuralMaturityStage.OBSERVING.name
+        return mapOf(
+            "userId" to uid,
+            "architecture" to snap.architecture.ifBlank { "PATTERN_HOURLY_V2" }.take(40),
+            "weightsJson" to snap.weightsJson.take(240000),
+            "mlpWeightsJson" to mlpWeightsJson.take(48000),
+            "totalSamples" to snap.totalSamples.coerceAtLeast(0).toLong(),
+            "positiveCount" to snap.positiveCount.coerceAtLeast(0).toLong(),
+            "negativeCount" to snap.negativeCount.coerceAtLeast(0).toLong(),
+            "totalEpochs" to snap.totalEpochs.coerceAtLeast(0).toLong(),
+            "latestLoss" to (if (snap.latestLoss.isFinite()) snap.latestLoss.toDouble().coerceIn(0.0, 100.0) else 0.0),
+            "valAccuracy" to (if (snap.valAccuracy.isFinite()) snap.valAccuracy.toDouble().coerceIn(0.0, 1.0) else 0.0),
+            "validationPrecision" to (if (snap.validationPrecision.isFinite()) snap.validationPrecision.toDouble().coerceIn(0.0, 1.0) else 0.0),
+            "validationRecall" to (if (snap.validationRecall.isFinite()) snap.validationRecall.toDouble().coerceIn(0.0, 1.0) else 0.0),
+            "validationF05" to (if (snap.validationF05.isFinite()) snap.validationF05.toDouble().coerceIn(0.0, 1.0) else 0.0),
+            "sensitivityThreshold" to (if (snap.sensitivityThreshold.isFinite()) snap.sensitivityThreshold.toDouble().coerceIn(0.5, 0.85) else 0.60),
+            "maturityStage" to safeStage,
+            "lastTrainedMs" to snap.lastTrainedMs.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun buildNeuralModelUpdatePayload(
+        snap: NeuralModelSnapshot,
+        mlpWeightsJson: String
+    ): Map<String, Any> {
+        val safeStage = if (snap.maturityStage in allowedStages) snap.maturityStage else NeuralMaturityStage.OBSERVING.name
+        return mapOf(
+            "architecture" to snap.architecture.ifBlank { "PATTERN_HOURLY_V2" }.take(40),
+            "weightsJson" to snap.weightsJson.take(240000),
+            "mlpWeightsJson" to mlpWeightsJson.take(48000),
+            "totalSamples" to snap.totalSamples.coerceAtLeast(0).toLong(),
+            "positiveCount" to snap.positiveCount.coerceAtLeast(0).toLong(),
+            "negativeCount" to snap.negativeCount.coerceAtLeast(0).toLong(),
+            "totalEpochs" to snap.totalEpochs.coerceAtLeast(0).toLong(),
+            "latestLoss" to (if (snap.latestLoss.isFinite()) snap.latestLoss.toDouble().coerceIn(0.0, 100.0) else 0.0),
+            "valAccuracy" to (if (snap.valAccuracy.isFinite()) snap.valAccuracy.toDouble().coerceIn(0.0, 1.0) else 0.0),
+            "validationPrecision" to (if (snap.validationPrecision.isFinite()) snap.validationPrecision.toDouble().coerceIn(0.0, 1.0) else 0.0),
+            "validationRecall" to (if (snap.validationRecall.isFinite()) snap.validationRecall.toDouble().coerceIn(0.0, 1.0) else 0.0),
+            "validationF05" to (if (snap.validationF05.isFinite()) snap.validationF05.toDouble().coerceIn(0.0, 1.0) else 0.0),
+            "sensitivityThreshold" to (if (snap.sensitivityThreshold.isFinite()) snap.sensitivityThreshold.toDouble().coerceIn(0.5, 0.85) else 0.60),
+            "maturityStage" to safeStage,
+            "lastTrainedMs" to snap.lastTrainedMs.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
     private fun sanitizeDocId(raw: String): String {
         val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-.]"), "_").take(120)
         return cleaned.ifBlank { "doc_item" }
+    }
+
+    companion object {
+        const val ACTIVE_NEURAL_MODEL_DOC_ID = "active"
     }
 
     private data class Tuple5<A, B, C, D, E>(

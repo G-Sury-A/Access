@@ -111,6 +111,77 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidNeuralTrigger(t) {
+      return t is string && (
+        t == 'BOREDOM' || t == 'STRESS' || t == 'PROCRASTINATION' ||
+        t == 'FATIGUE' || t == 'HABIT_LOOP' || t == 'LONELINESS' || t == 'AUTO_SIGNAL'
+      );
+    }
+
+    function isValidNeuralOutcome(o) {
+      return o is string && (
+        o == 'SCROLLED' || o == 'BLOCKED' || o == 'RESISTED' || o == 'CALM_CHECKIN'
+      );
+    }
+
+    function isValidNeuralSource(s) {
+      return s is string && (
+        s == 'AUTO_BACKGROUND' || s == 'BOOTSTRAP' || s == 'MANUAL_JOURNAL'
+      );
+    }
+
+    function isValidNeuralContext(c) {
+      return c is string && (
+        c == 'LATE_NIGHT_CHARGING' || c == 'RAPID_APP_HOPPING' || c == 'POST_SESSION_REBOUND' ||
+        c == 'WORK_FOCUS' || c == 'EVENING_WINDDOWN' || c == 'MORNING_WAKEUP' || c == 'MIDDAY_BREAK'
+      );
+    }
+
+    function isValidCloudNeuralEvent(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 10 &&
+             data.timestampMs is int && data.timestampMs >= 0 &&
+             data.hourOfDay is int && data.hourOfDay >= 0 && data.hourOfDay <= 23 &&
+             data.dayOfWeek is int && data.dayOfWeek >= 1 && data.dayOfWeek <= 7 &&
+             data.targetPackage is string && data.targetPackage.size() <= 120 &&
+             data.targetDisplayName is string && data.targetDisplayName.size() >= 1 && data.targetDisplayName.size() <= 60 &&
+             isValidNeuralTrigger(data.trigger) &&
+             data.sessionDurationSeconds is int && data.sessionDurationSeconds >= 0 && data.sessionDurationSeconds <= 86400 &&
+             data.gapMinutes is number && data.gapMinutes >= 0 && data.gapMinutes <= 10080 &&
+             data.burst60m is int && data.burst60m >= 0 && data.burst60m <= 500 &&
+             data.urgeIntensity is int && data.urgeIntensity >= 1 && data.urgeIntensity <= 5 &&
+             isValidNeuralOutcome(data.outcome) &&
+             data.strictModeActive is bool &&
+             isValidNeuralSource(data.source) &&
+             isValidNeuralContext(data.contextState) &&
+             data.isCharging is bool &&
+             data.appSwitchCount5m is int && data.appSwitchCount5m >= 0 && data.appSwitchCount5m <= 500 &&
+             data.patternStatus is string && data.patternStatus.size() <= 40 &&
+             data.isOutOfPattern is bool &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCloudNeuralModelState(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.architecture is string && data.architecture.size() >= 1 && data.architecture.size() <= 40 &&
+             data.weightsJson is string && data.weightsJson.size() <= 240000 &&
+             data.mlpWeightsJson is string && data.mlpWeightsJson.size() <= 48000 &&
+             data.totalSamples is int && data.totalSamples >= 0 && data.totalSamples <= 1000000 &&
+             data.positiveCount is int && data.positiveCount >= 0 && data.positiveCount <= 1000000 &&
+             data.negativeCount is int && data.negativeCount >= 0 && data.negativeCount <= 1000000 &&
+             data.totalEpochs is int && data.totalEpochs >= 0 && data.totalEpochs <= 100000 &&
+             data.latestLoss is number && data.latestLoss >= 0 && data.latestLoss <= 100 &&
+             data.valAccuracy is number && data.valAccuracy >= 0 && data.valAccuracy <= 1 &&
+             data.validationPrecision is number && data.validationPrecision >= 0 && data.validationPrecision <= 1 &&
+             data.validationRecall is number && data.validationRecall >= 0 && data.validationRecall <= 1 &&
+             data.validationF05 is number && data.validationF05 >= 0 && data.validationF05 <= 1 &&
+             data.sensitivityThreshold is number && data.sensitivityThreshold >= 0.5 && data.sensitivityThreshold <= 0.85 &&
+             data.maturityStage is string && (data.maturityStage == 'OBSERVING' || data.maturityStage == 'CALIBRATING' || data.maturityStage == 'READY') &&
+             data.lastTrainedMs is int && data.lastTrainedMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -264,6 +335,70 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      match /neuralEvents/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'schemaVersion', 'timestampMs', 'hourOfDay', 'dayOfWeek',
+                           'targetPackage', 'targetDisplayName', 'trigger', 'sessionDurationSeconds',
+                           'gapMinutes', 'burst60m', 'urgeIntensity', 'outcome', 'strictModeActive',
+                           'source', 'contextState', 'isCharging', 'appSwitchCount5m',
+                           'patternStatus', 'isOutOfPattern', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'schemaVersion', 'timestampMs', 'hourOfDay', 'dayOfWeek',
+                           'targetPackage', 'targetDisplayName', 'trigger', 'sessionDurationSeconds',
+                           'gapMinutes', 'burst60m', 'urgeIntensity', 'outcome', 'strictModeActive',
+                           'source', 'contextState', 'isCharging', 'appSwitchCount5m',
+                           'patternStatus', 'isOutOfPattern', 'createdAt'
+                         ]) &&
+                         isValidCloudNeuralEvent(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(eventId);
+      }
+
+      match /neuralModels/{modelId} {
+        allow get: if isOwner(userId) && isValidId(modelId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(modelId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'architecture', 'weightsJson', 'mlpWeightsJson',
+                           'totalSamples', 'positiveCount', 'negativeCount', 'totalEpochs',
+                           'latestLoss', 'valAccuracy', 'validationPrecision', 'validationRecall',
+                           'validationF05', 'sensitivityThreshold', 'maturityStage',
+                           'lastTrainedMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'architecture', 'weightsJson', 'mlpWeightsJson',
+                           'totalSamples', 'positiveCount', 'negativeCount', 'totalEpochs',
+                           'latestLoss', 'valAccuracy', 'validationPrecision', 'validationRecall',
+                           'validationF05', 'sensitivityThreshold', 'maturityStage',
+                           'lastTrainedMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudNeuralModelState(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(modelId) &&
+                         isValidCloudNeuralModelState(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'architecture', 'weightsJson', 'mlpWeightsJson',
+                           'totalSamples', 'positiveCount', 'negativeCount', 'totalEpochs',
+                           'latestLoss', 'valAccuracy', 'validationPrecision', 'validationRecall',
+                           'validationF05', 'sensitivityThreshold', 'maturityStage',
+                           'lastTrainedMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(modelId);
       }
     }
   }
