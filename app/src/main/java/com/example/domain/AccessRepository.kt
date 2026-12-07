@@ -9,6 +9,7 @@ import com.example.data.local.AccessPrefsSnapshot
 import com.example.data.local.DailyWellbeingEntity
 import com.example.data.local.MaterialBadgeTier
 import com.example.data.local.MonitoredAppRuleEntity
+import com.example.data.local.NeuralPlaceTag
 import com.example.data.local.PlatformCategory
 import com.example.data.local.ScheduleSource
 import com.example.data.local.ScheduleStatus
@@ -17,9 +18,11 @@ import com.example.data.local.SculpturalFinish
 import com.example.data.local.StrictPeriodEntity
 import com.example.data.local.StrictPeriodPreset
 import com.example.data.local.TimeVaultEntryEntity
+import com.example.data.local.UrgeTelemetryEvent
 import com.example.data.local.UserWellbeingStateEntity
 import com.example.data.local.VaultEntryType
 import com.example.data.local.VaultLotEntity
+import com.example.neural.UrgeNeuralNetwork
 import com.example.service.CalendarScheduleBridge
 import com.example.service.UsageStatsTracker
 import com.example.ui.theme.AccessThemeMode
@@ -28,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -60,6 +64,7 @@ class AccessRepository(
     private val cloudSync: CloudSyncRepository = CloudSyncRepository(context)
 ) {
     private val dao = database.accessDao()
+    private val neuralDao = database.neuralDao()
 
     val appRulesFlow: Flow<List<MonitoredAppRuleEntity>> = dao.observeAppRules()
     val schedulesFlow: Flow<List<ScrollScheduleEntity>> = dao.observeSchedules()
@@ -1507,12 +1512,39 @@ class AccessRepository(
         val schedules = dao.getSchedulesSnapshot()
         val daily = dao.getDailyRecordsSnapshot()
         val vault = dao.getVaultEntriesSnapshot()
+        val neuralEvents = neuralDao.getAllEventsSnapshot()
+        val neuralModel = neuralDao.getModelSnapshot()
+        val mlpWeightsJson = readLiveOrPretrainedMlpJson()
 
-        return cloudSync.pushSnapshot(state, rules, schedules, daily, vault).map {
+        return cloudSync.pushSnapshot(
+            state = state,
+            rules = rules,
+            schedules = schedules,
+            dailyRecords = daily,
+            vaultEntries = vault,
+            neuralEvents = neuralEvents,
+            neuralModelSnapshot = neuralModel,
+            mlpWeightsJson = mlpWeightsJson
+        ).map {
             val syncTime = System.currentTimeMillis()
             preferences.setLastCloudSyncMs(syncTime)
+            preferences.setLastNeuralCloudSyncMs(syncTime)
             syncTime
         }
+    }
+
+    private fun readLiveOrPretrainedMlpJson(): String {
+        val liveFile = File(context.applicationContext.filesDir, "urge_neural_live.json")
+        if (liveFile.exists()) {
+            val raw = runCatching { liveFile.readText() }.getOrNull()
+            if (!raw.isNullOrBlank()) return raw
+        }
+        return runCatching {
+            context.applicationContext.assets
+                .open(UrgeNeuralNetwork.PRETRAINED_ASSET_PATH)
+                .bufferedReader()
+                .use { it.readText() }
+        }.getOrDefault("")
     }
 
     private fun computeStartEpochMs(startMinuteOfDay: Int, daysOfWeekMask: Int, nowMs: Long): Long {
@@ -1702,6 +1734,51 @@ class AccessRepository(
                         settled = existing.settled || remoteDay.settled
                     )
                 )
+            }
+        }
+
+        // Restore missing neural telemetry events from cloud backup for cross-device continuity & training
+        val restoredEvents = mutableListOf<UrgeTelemetryEvent>()
+        for (remoteEv in bundle.neuralEvents) {
+            val id = remoteEv.id.ifBlank { continue }
+            if (neuralDao.getEventById(id) == null) {
+                restoredEvents.add(
+                    UrgeTelemetryEvent(
+                        id = id,
+                        timestampMs = remoteEv.timestampMs,
+                        hourOfDay = remoteEv.hourOfDay.toInt().coerceIn(0, 23),
+                        dayOfWeek = remoteEv.dayOfWeek.toInt().coerceIn(1, 7),
+                        targetPackage = remoteEv.targetPackage,
+                        targetDisplayName = remoteEv.targetDisplayName,
+                        placeTag = NeuralPlaceTag.UNTAGGED.name,
+                        coarseAreaLabel = "",
+                        trigger = remoteEv.trigger,
+                        sessionDurationSeconds = remoteEv.sessionDurationSeconds.toInt().coerceAtLeast(0),
+                        gapMinutes = remoteEv.gapMinutes.toFloat().coerceAtLeast(0f),
+                        burst60m = remoteEv.burst60m.toInt().coerceAtLeast(0),
+                        urgeIntensity = remoteEv.urgeIntensity.toInt().coerceIn(1, 5),
+                        outcome = remoteEv.outcome,
+                        strictModeActive = remoteEv.strictModeActive,
+                        source = remoteEv.source,
+                        note = "",
+                        contextState = remoteEv.contextState,
+                        isCharging = remoteEv.isCharging,
+                        appSwitchCount5m = remoteEv.appSwitchCount5m.toInt().coerceAtLeast(0),
+                        patternStatus = remoteEv.patternStatus,
+                        isOutOfPattern = remoteEv.isOutOfPattern
+                    )
+                )
+            }
+        }
+        if (restoredEvents.isNotEmpty()) {
+            neuralDao.upsertEvents(restoredEvents)
+            neuralDao.pruneOldestBeyond(1000)
+        }
+        val remoteMlpJson = bundle.neuralModel?.mlpWeightsJson
+        if (!remoteMlpJson.isNullOrBlank()) {
+            val liveFile = File(context.applicationContext.filesDir, "urge_neural_live.json")
+            if (!liveFile.exists()) {
+                runCatching { liveFile.writeText(remoteMlpJson) }
             }
         }
     }
