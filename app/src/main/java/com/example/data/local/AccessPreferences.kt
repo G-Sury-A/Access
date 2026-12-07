@@ -18,6 +18,7 @@ data class AccessPrefsSnapshot(
     val soundEffectsEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val lastCloudSyncMs: Long = 0L,
+    val lastNeuralCloudSyncMs: Long = 0L,
     val setupBannerDismissed: Boolean = false,
     val themeMode: AccessThemeMode = AccessThemeMode.SYSTEM
 )
@@ -29,6 +30,7 @@ class AccessPreferences(private val context: Context) {
         val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val LAST_CLOUD_SYNC = longPreferencesKey("last_cloud_sync_ms")
+        val LAST_NEURAL_CLOUD_SYNC = longPreferencesKey("last_neural_cloud_sync_ms")
         val SETUP_DISMISSED = booleanPreferencesKey("setup_banner_dismissed")
         val THEME_MODE = stringPreferencesKey("theme_mode")
     }
@@ -42,6 +44,7 @@ class AccessPreferences(private val context: Context) {
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             lastCloudSyncMs = prefs[Keys.LAST_CLOUD_SYNC] ?: 0L,
+            lastNeuralCloudSyncMs = prefs[Keys.LAST_NEURAL_CLOUD_SYNC] ?: 0L,
             setupBannerDismissed = prefs[Keys.SETUP_DISMISSED] ?: false,
             themeMode = parsedTheme
         )
@@ -49,6 +52,10 @@ class AccessPreferences(private val context: Context) {
 
     suspend fun getThemeModeSnapshot(): AccessThemeMode {
         return prefsFlow.first().themeMode
+    }
+
+    suspend fun getLastNeuralCloudSyncMs(): Long {
+        return prefsFlow.first().lastNeuralCloudSyncMs
     }
 
     suspend fun setAutoFreezeEnabled(enabled: Boolean) {
@@ -65,6 +72,10 @@ class AccessPreferences(private val context: Context) {
 
     suspend fun setLastCloudSyncMs(epochMs: Long) {
         context.accessDataStore.edit { it[Keys.LAST_CLOUD_SYNC] = epochMs }
+    }
+
+    suspend fun setLastNeuralCloudSyncMs(epochMs: Long) {
+        context.accessDataStore.edit { it[Keys.LAST_NEURAL_CLOUD_SYNC] = epochMs }
     }
 
     suspend fun setSetupBannerDismissed(dismissed: Boolean) {

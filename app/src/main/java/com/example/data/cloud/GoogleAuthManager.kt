@@ -1,5 +1,6 @@
 package com.example.data.cloud
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -26,6 +27,13 @@ import kotlinx.coroutines.withContext
 
 object GoogleAuthManager {
 
+    @SuppressLint("DiscouragedApi")
+    private fun resolveWebClientId(context: Context): String? {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId == 0) return null
+        return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
     private fun Context.findActivity(): Activity? {
         var ctx = this
         while (ctx is ContextWrapper) {
@@ -46,9 +54,7 @@ object GoogleAuthManager {
             onSignedIn(existing.uid)
             return
         }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
+        val clientId = resolveWebClientId(context) ?: run {
             onUnauthenticated()
             return
         }
@@ -92,9 +98,7 @@ object GoogleAuthManager {
         onCancelled: () -> Unit,
         onError: (String) -> Unit
     ) {
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
+        val clientId = resolveWebClientId(context) ?: run {
             onError("Google Sign-In configuration missing.")
             return
         }

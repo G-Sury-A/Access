@@ -85,3 +85,54 @@ data class CloudVaultEntry(
     val eventEpochMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class CloudNeuralTelemetryEvent(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val schemaVersion: Long = 1L,
+    val timestampMs: Long = 0L,
+    val hourOfDay: Long = 0L,
+    val dayOfWeek: Long = 1L,
+    val targetPackage: String = "",
+    val targetDisplayName: String = "",
+    val trigger: String = "AUTO_SIGNAL",
+    val sessionDurationSeconds: Long = 0L,
+    val gapMinutes: Double = 0.0,
+    val burst60m: Long = 0L,
+    val urgeIntensity: Long = 3L,
+    val outcome: String = "SCROLLED",
+    val strictModeActive: Boolean = false,
+    val source: String = "AUTO_BACKGROUND",
+    val contextState: String = "MIDDAY_BREAK",
+    val isCharging: Boolean = false,
+    val appSwitchCount5m: Long = 0L,
+    val patternStatus: String = "",
+    val isOutOfPattern: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloudNeuralModelState(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val architecture: String = "PATTERN_HOURLY_V2",
+    val weightsJson: String = "",
+    val mlpWeightsJson: String = "",
+    val totalSamples: Long = 0L,
+    val positiveCount: Long = 0L,
+    val negativeCount: Long = 0L,
+    val totalEpochs: Long = 0L,
+    val latestLoss: Double = 0.0,
+    val valAccuracy: Double = 0.0,
+    val validationPrecision: Double = 0.0,
+    val validationRecall: Double = 0.0,
+    val validationF05: Double = 0.0,
+    val sensitivityThreshold: Double = 0.60,
+    val maturityStage: String = "OBSERVING",
+    val lastTrainedMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

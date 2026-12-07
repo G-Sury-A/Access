@@ -89,6 +89,61 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
       },
       "required": ["userId", "entryType", "deltaMinutes", "note", "eventEpochMs", "createdAt"]
+    },
+    "CloudNeuralTelemetryEvent": {
+      "title": "CloudNeuralTelemetryEvent",
+      "description": "Sanitized behavioral urge telemetry sample synced for cross-device backup and future neural training.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "schemaVersion": { "type": "integer", "description": "Telemetry schema version" },
+        "timestampMs": { "type": "integer", "description": "Event timestamp in epoch milliseconds" },
+        "hourOfDay": { "type": "integer", "description": "Local hour 0..23" },
+        "dayOfWeek": { "type": "integer", "description": "Calendar day of week 1..7" },
+        "targetPackage": { "type": "string", "description": "Target app package name" },
+        "targetDisplayName": { "type": "string", "description": "Display label for target platform" },
+        "trigger": { "type": "string", "description": "NeuralTrigger enum name" },
+        "sessionDurationSeconds": { "type": "integer", "description": "Session duration in seconds" },
+        "gapMinutes": { "type": "number", "description": "Minutes since previous urge event" },
+        "burst60m": { "type": "integer", "description": "Events in trailing 60 minutes" },
+        "urgeIntensity": { "type": "integer", "description": "Self-reported or inferred urge intensity 1..5" },
+        "outcome": { "type": "string", "enum": ["SCROLLED", "BLOCKED", "RESISTED", "CALM_CHECKIN"], "description": "Behavioral outcome" },
+        "strictModeActive": { "type": "boolean", "description": "Whether strict posture was active" },
+        "source": { "type": "string", "enum": ["AUTO_BACKGROUND", "BOOTSTRAP", "MANUAL_JOURNAL"], "description": "Signal origin" },
+        "contextState": { "type": "string", "description": "Inferred zero-GPS NeuralContextState" },
+        "isCharging": { "type": "boolean", "description": "Device charging state" },
+        "appSwitchCount5m": { "type": "integer", "description": "App switches in trailing 5 minutes" },
+        "patternStatus": { "type": "string", "description": "HourLiveStatus at ingest" },
+        "isOutOfPattern": { "type": "boolean", "description": "Whether event was an out-of-pattern or active surge" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "schemaVersion", "timestampMs", "hourOfDay", "dayOfWeek", "targetPackage", "targetDisplayName", "trigger", "sessionDurationSeconds", "gapMinutes", "burst60m", "urgeIntensity", "outcome", "strictModeActive", "source", "contextState", "isCharging", "appSwitchCount5m", "patternStatus", "isOutOfPattern", "createdAt"]
+    },
+    "CloudNeuralModelState": {
+      "title": "CloudNeuralModelState",
+      "description": "Synced PatternHourlyEngine state and fine-tuned UrgeNeuralNetwork weights.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "architecture": { "type": "string", "description": "Engine architecture identifier" },
+        "weightsJson": { "type": "string", "description": "Serialized PatternHourlyEngine state" },
+        "mlpWeightsJson": { "type": "string", "description": "Serialized fine-tuned UrgeNeuralNetwork weights" },
+        "totalSamples": { "type": "integer" },
+        "positiveCount": { "type": "integer" },
+        "negativeCount": { "type": "integer" },
+        "totalEpochs": { "type": "integer" },
+        "latestLoss": { "type": "number" },
+        "valAccuracy": { "type": "number" },
+        "validationPrecision": { "type": "number" },
+        "validationRecall": { "type": "number" },
+        "validationF05": { "type": "number" },
+        "sensitivityThreshold": { "type": "number" },
+        "maturityStage": { "type": "string", "enum": ["OBSERVING", "CALIBRATING", "READY"] },
+        "lastTrainedMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "architecture", "weightsJson", "mlpWeightsJson", "totalSamples", "positiveCount", "negativeCount", "totalEpochs", "latestLoss", "valAccuracy", "validationPrecision", "validationRecall", "validationF05", "sensitivityThreshold", "maturityStage", "lastTrainedMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -111,6 +166,14 @@
     "/users/{userId}/vaultEntries/{entryId}": {
       "schema": { "$ref": "#/entities/CloudVaultEntry" },
       "description": "Owner-isolated immutable Time Vault ledger entries"
+    },
+    "/users/{userId}/neuralEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CloudNeuralTelemetryEvent" },
+      "description": "Owner-isolated sanitized urge telemetry events for backup and future model training"
+    },
+    "/users/{userId}/neuralModels/{modelId}": {
+      "schema": { "$ref": "#/entities/CloudNeuralModelState" },
+      "description": "Owner-isolated neural engine state and personalized MLP weights"
     }
   }
 }
