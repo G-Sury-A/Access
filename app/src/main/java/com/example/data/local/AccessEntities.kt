@@ -5,7 +5,7 @@ import androidx.room.PrimaryKey
 
 enum class PlatformCategory(val label: String) {
     SHORT_FORM("Short-Form"),
-    FEEDS("Feeds")
+    FEEDS("Video Feeds")
 }
 
 enum class SculpturalFinish(val label: String) {

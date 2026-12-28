@@ -103,8 +103,27 @@ class AccessRepository(
             evaluateDailyRollover(existingState, todayKey)
         }
 
-        if (dao.getAppRulesSnapshot().isEmpty()) {
+        val existingRules = dao.getAppRulesSnapshot()
+        if (existingRules.isEmpty()) {
             dao.upsertAppRules(defaultMonitoredPlatforms())
+        } else {
+            val normalizedRules = existingRules.map { rule ->
+                when {
+                    rule.packageName == "com.twitter.android" && rule.displayName == "X Feed" ->
+                        rule.copy(displayName = "X Video")
+                    rule.packageName == "com.reddit.frontpage" && rule.displayName == "Reddit Feed" ->
+                        rule.copy(displayName = "Reddit Watch")
+                    else -> rule
+                }
+            }
+            if (normalizedRules != existingRules) {
+                dao.upsertAppRules(normalizedRules)
+            }
+            val syncedStrict = computeSyncedStrictModeFlag(normalizedRules)
+            val currentState = dao.getUserStateSnapshot()
+            if (currentState != null && currentState.strictModeEnabled != syncedStrict) {
+                dao.upsertUserState(currentState.copy(strictModeEnabled = syncedStrict))
+            }
         }
 
         val scheduledToday = computeScheduledMinutesForDate(
@@ -382,16 +401,16 @@ class AccessRepository(
 
     /**
      * Evaluates yesterday's Focus Streak cleanly without double-banking Vault minutes.
-     * Unused scroll minutes are exclusively banked when each scheduled window settles.
+     * Unused scroll minutes are exclusively banked automatically after 12:00 AM once the day ends.
      */
     private suspend fun evaluateDailyRollover(
         state: UserWellbeingStateEntity,
-        todayKey: String
+        todayKey: String,
+        nowMs: Long = System.currentTimeMillis()
     ) {
-        val now = System.currentTimeMillis()
-        purgeExpiredVaultLots(now)
+        purgeExpiredVaultLots(nowMs)
 
-        val yesterdayKey = dateKeyForOffset(-1)
+        val yesterdayKey = dateKeyForOffsetFrom(nowMs, -1)
         val yesterday = dao.getDailyRecord(yesterdayKey)
         val yesterdayScheduled = computeScheduledMinutesForDate(
             schedules = dao.getSchedulesSnapshot(),
@@ -417,7 +436,7 @@ class AccessRepository(
                             entryType = VaultEntryType.REDEEM_STREAK_FREEZE.name,
                             deltaMinutes = 0,
                             note = "Streak Freeze shielded your $nextStreak-day streak",
-                            eventEpochMs = now
+                            eventEpochMs = nowMs
                         )
                     )
                 } else {
@@ -625,123 +644,164 @@ class AccessRepository(
     }
 
     /**
-     * Single-layer, mutex-guarded schedule window settlement.
-     * Invariant: total DAILY_ALLOWANCE savings banked on `todayKey` can NEVER exceed
-     * `(mergedScheduledMinutesToday - usedShortFormTodayMins)`, and Strict Lock-In Days
-     * never bank regular scheduled windows (they already award +20m permanent Vault).
+     * Single-layer, mutex-guarded Vault cleanup & midnight-only settlement engine:
+     * 1) Auto-deletes settled/exhausted TIME_VAULT passes immediately once their time is used up.
+     *    Open same-day TIME_VAULT passes with remaining minutes stay alive until used up or 12:00 AM.
+     *    Past-day TIME_VAULT passes (after 12:00 AM) refund unused non-impulse minutes and auto-delete.
+     * 2) Unused DAILY_ALLOWANCE scheduled time is NEVER banked mid-day — it automatically updates
+     *    into the Time Vault ONLY after 12:00 AM once the calendar day is over (`dayKey < todayKey`).
      */
-    suspend fun settleExpiredWindows(): Int = settlementMutex.withLock {
-        val now = System.currentTimeMillis()
-        purgeExpiredVaultLots(now)
-        val todayKey = dateKeyForOffset(0)
-        val cal = Calendar.getInstance().apply { timeInMillis = now }
-        val nowMinuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        val schedules = dao.getSchedulesSnapshot()
-        val strictPeriods = dao.getStrictPeriodsSnapshot()
-        val isStrictToday = strictPeriods.any { todayKey in it.startDateKey..it.endDateKey }
-        val scheduledUnionToday = if (isStrictToday) 0 else computeScheduledMinutesForDate(schedules, emptyList(), todayKey)
-        val todayRec = dao.getDailyRecord(todayKey)
-        val todayUsedMins = maxOf(
-            todayRec?.scrolledMinutes ?: 0,
-            ceil((todayRec?.shortFormSecondsTracked ?: 0) / 60.0).toInt()
-        )
-        var alreadyBankedTodayFromSchedules = schedules
-            .filter { it.source == ScheduleSource.DAILY_ALLOWANCE.name && it.lastSettledDateKey == todayKey }
-            .sumOf { it.bankedMinutes.coerceAtLeast(0) }
+    suspend fun settleExpiredWindows(nowMs: Long = System.currentTimeMillis()): Int = settlementMutex.withLock {
+        purgeExpiredVaultLots(nowMs)
+        val todayKey = dateKeyForEpoch(nowMs)
 
+        // Ensure streak rollover executes seamlessly when the clock crosses 12:00 AM
+        val currentState = dao.getUserStateSnapshot()
+        if (currentState != null && currentState.lastEvaluatedDateKey != todayKey) {
+            evaluateDailyRollover(currentState, todayKey, nowMs)
+        }
+
+        val allSchedules = dao.getSchedulesSnapshot()
+        val strictPeriods = dao.getStrictPeriodsSnapshot()
         var totalNewlyBanked = 0
 
-        for (sched in schedules) {
-            if (sched.daysOfWeekMask != 0) {
-                val activeToday = CalendarScheduleBridge.isTodayIncludedInMask(sched.daysOfWeekMask, now)
-                val alreadySettledToday = sched.lastSettledDateKey == todayKey
-                val windowEndedToday = nowMinuteOfDay >= sched.endMinuteOfDay
-                if (activeToday && !alreadySettledToday && windowEndedToday) {
-                    val savedMins = if (isStrictToday) {
-                        0
-                    } else {
-                        val rawBankable = effectiveBankableMinutesForScheduleOnDate(sched, todayKey)
-                        val remainingDailyCap = (scheduledUnionToday - todayUsedMins - alreadyBankedTodayFromSchedules)
-                            .coerceAtLeast(0)
-                        minOf(rawBankable, remainingDailyCap)
-                    }
+        // 1. Auto-delete settled/used-up TIME_VAULT passes & settle past-day Vault passes after 12:00 AM
+        for (sched in allSchedules) {
+            if (sched.source != ScheduleSource.TIME_VAULT.name) continue
+            if (!shouldAutoDeleteSettledVaultSchedule(sched, nowMs, todayKey)) continue
 
-                    dao.upsertSchedule(
-                        sched.copy(
-                            lastSettledDateKey = todayKey,
-                            bankedMinutes = savedMins
-                        )
+            val schedDateKey = dateKeyForEpoch(sched.startEpochMs)
+            val isAlreadySettled = sched.status == ScheduleStatus.COMPLETED.name ||
+                sched.status == ScheduleStatus.ENDED_EARLY.name
+            val budgetSec = sched.durationMinutes * 60
+            val isExhausted = sched.usedShortFormSeconds >= budgetSec
+            val isImpulseBorrow = sched.id.startsWith("imp_")
+
+            if (!isAlreadySettled && !isExhausted && isDayOverForMidnightSettlement(schedDateKey, todayKey)) {
+                val usedMins = ceil(sched.usedShortFormSeconds / 60.0).toInt().coerceIn(0, sched.durationMinutes)
+                val refundMins = if (isImpulseBorrow) 0 else (sched.durationMinutes - usedMins).coerceAtLeast(0)
+                if (refundMins > 0) {
+                    depositVaultLot(
+                        minutes = refundMins,
+                        isReward = false,
+                        entryId = "win_${sched.id}",
+                        entryType = VaultEntryType.DEPOSIT_EARLY_END,
+                        note = "After 12 AM settle ($schedDateKey) • ${sched.targetName} Vault unused -> +${refundMins}m refunded (7d)",
+                        nowMs = nowMs,
+                        bonusPoints = 0,
+                        alsoAddReclaimedToday = false
                     )
+                    totalNewlyBanked += refundMins
+                }
+            }
+
+            if (sched.calendarEventId > 0L) {
+                CalendarScheduleBridge.deleteScheduleEvent(context, sched.calendarEventId)
+            }
+            dao.deleteSchedule(sched.id)
+        }
+
+        // 2. Midnight-only (after 12:00 AM) auto-update of unused DAILY_ALLOWANCE time for completed past days
+        val dailySchedules = dao.getSchedulesSnapshot()
+            .filter { it.source == ScheduleSource.DAILY_ALLOWANCE.name }
+            .toMutableList()
+
+        for (offset in -7..-1) {
+            val dayKey = dateKeyForOffsetFrom(nowMs, offset)
+            if (!isDayOverForMidnightSettlement(dayKey, todayKey)) continue
+            if (strictPeriods.any { dayKey in it.startDateKey..it.endDateKey }) continue
+
+            val dayScheduledUnion = computeScheduledMinutesForDate(dailySchedules, emptyList(), dayKey)
+            if (dayScheduledUnion <= 0) continue
+
+            val dayRec = dao.getDailyRecord(dayKey)
+            val dayUsedMins = maxOf(
+                dayRec?.scrolledMinutes ?: 0,
+                ceil((dayRec?.shortFormSecondsTracked ?: 0) / 60.0).toInt()
+            )
+            var alreadyBankedOnDay = dailySchedules
+                .filter { it.lastSettledDateKey == dayKey }
+                .sumOf { it.bankedMinutes.coerceAtLeast(0) }
+            var reclaimedAddedForDay = 0
+
+            for (idx in dailySchedules.indices) {
+                val sched = dailySchedules[idx]
+                if (!isScheduleApplicableToDate(sched, dayKey)) continue
+
+                if (sched.daysOfWeekMask != 0) {
+                    if (sched.lastSettledDateKey >= dayKey) continue
+                    val rawBankable = effectiveBankableMinutesForScheduleOnDate(sched, dayKey)
+                    val remainingDayCap = (dayScheduledUnion - dayUsedMins - alreadyBankedOnDay).coerceAtLeast(0)
+                    val savedMins = minOf(rawBankable, remainingDayCap)
+
+                    val updated = sched.copy(
+                        lastSettledDateKey = dayKey,
+                        bankedMinutes = savedMins,
+                        usedShortFormSeconds = if (sched.lastActiveDateKey <= dayKey) 0 else sched.usedShortFormSeconds
+                    )
+                    dao.upsertSchedule(updated)
+                    dailySchedules[idx] = updated
+
                     if (savedMins > 0) {
-                        val usedSec = if (sched.lastActiveDateKey == todayKey) sched.usedShortFormSeconds else 0
+                        val usedSec = if (sched.lastActiveDateKey == dayKey) sched.usedShortFormSeconds else 0
                         val usedMins = ceil(usedSec / 60.0).toInt().coerceIn(0, sched.durationMinutes)
                         depositVaultLot(
                             minutes = savedMins,
                             isReward = false,
-                            entryId = "cal_${sched.id}_$todayKey",
+                            entryId = "cal_${sched.id}_$dayKey",
                             entryType = VaultEntryType.DEPOSIT_DAILY_SAVINGS,
-                            note = "${sched.targetName} (${CalendarScheduleBridge.formatMinuteOfDay(sched.startMinuteOfDay)}–${CalendarScheduleBridge.formatMinuteOfDay(sched.endMinuteOfDay)}): used ${usedMins}m -> +${savedMins}m saved (7d)",
-                            nowMs = now,
+                            note = "After 12 AM ($dayKey) • ${sched.targetName}: used ${usedMins}m -> +${savedMins}m saved (7d)",
+                            nowMs = nowMs,
                             bonusPoints = savedMins * 2,
-                            alsoAddReclaimedToday = true
+                            alsoAddReclaimedToday = false
                         )
-                        alreadyBankedTodayFromSchedules += savedMins
+                        alreadyBankedOnDay += savedMins
+                        reclaimedAddedForDay += savedMins
                         totalNewlyBanked += savedMins
                     }
-                }
-            } else {
-                if (sched.status == ScheduleStatus.COMPLETED.name || sched.status == ScheduleStatus.ENDED_EARLY.name) {
-                    continue
-                }
-                val endMs = sched.startEpochMs + sched.durationMinutes * 60_000L
-                if (now >= endMs) {
-                    val usedMins = ceil(sched.usedShortFormSeconds / 60.0).toInt().coerceIn(0, sched.durationMinutes)
-                    val isImpulseBorrow = sched.id.startsWith("imp_")
-                    val isVaultSpend = sched.source == ScheduleSource.TIME_VAULT.name
-                    val schedDateKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(sched.startEpochMs))
-
-                    val savedMins = when {
-                        isImpulseBorrow -> 0
-                        isVaultSpend -> (sched.durationMinutes - usedMins).coerceAtLeast(0)
-                        isStrictToday || schedDateKey != todayKey -> 0
-                        else -> {
-                            val rawBankable = effectiveBankableMinutesForScheduleOnDate(sched, todayKey)
-                            val remainingDailyCap = (scheduledUnionToday - todayUsedMins - alreadyBankedTodayFromSchedules)
-                                .coerceAtLeast(0)
-                            minOf(rawBankable, remainingDailyCap)
-                        }
+                } else {
+                    if (sched.status == ScheduleStatus.COMPLETED.name ||
+                        sched.status == ScheduleStatus.ENDED_EARLY.name ||
+                        sched.lastSettledDateKey == dayKey
+                    ) {
+                        continue
                     }
+                    val rawBankable = effectiveBankableMinutesForScheduleOnDate(sched, dayKey)
+                    val remainingDayCap = (dayScheduledUnion - dayUsedMins - alreadyBankedOnDay).coerceAtLeast(0)
+                    val savedMins = minOf(rawBankable, remainingDayCap)
 
-                    dao.upsertSchedule(
-                        sched.copy(
-                            status = if (savedMins > 0) ScheduleStatus.ENDED_EARLY.name else ScheduleStatus.COMPLETED.name,
-                            bankedMinutes = savedMins,
-                            lastSettledDateKey = todayKey
-                        )
+                    val updated = sched.copy(
+                        status = if (savedMins > 0) ScheduleStatus.ENDED_EARLY.name else ScheduleStatus.COMPLETED.name,
+                        bankedMinutes = savedMins,
+                        lastSettledDateKey = dayKey
                     )
+                    dao.upsertSchedule(updated)
+                    dailySchedules[idx] = updated
+
                     if (savedMins > 0) {
+                        val usedMins = ceil(sched.usedShortFormSeconds / 60.0).toInt().coerceIn(0, sched.durationMinutes)
                         depositVaultLot(
                             minutes = savedMins,
                             isReward = false,
                             entryId = "win_${sched.id}",
-                            entryType = VaultEntryType.DEPOSIT_EARLY_END,
-                            note = if (isVaultSpend) {
-                                "${sched.targetName} Vault pass ended: used ${usedMins}m -> +${savedMins}m refunded (7d)"
-                            } else {
-                                "${sched.targetName} window ended: used ${usedMins}m -> +${savedMins}m saved (7d)"
-                            },
-                            nowMs = now,
-                            bonusPoints = if (isVaultSpend) 0 else savedMins * 2,
-                            alsoAddReclaimedToday = !isVaultSpend
+                            entryType = VaultEntryType.DEPOSIT_DAILY_SAVINGS,
+                            note = "After 12 AM ($dayKey) • ${sched.targetName}: used ${usedMins}m -> +${savedMins}m saved (7d)",
+                            nowMs = nowMs,
+                            bonusPoints = savedMins * 2,
+                            alsoAddReclaimedToday = false
                         )
-                        if (!isVaultSpend) {
-                            alreadyBankedTodayFromSchedules += savedMins
-                        }
+                        alreadyBankedOnDay += savedMins
+                        reclaimedAddedForDay += savedMins
                         totalNewlyBanked += savedMins
                     }
                 }
             }
+
+            if (reclaimedAddedForDay > 0 && dayRec != null) {
+                dao.upsertDailyRecord(dayRec.copy(reclaimedMinutes = dayRec.reclaimedMinutes + reclaimedAddedForDay))
+            }
         }
+
         return@withLock totalNewlyBanked
     }
 
@@ -850,12 +910,14 @@ class AccessRepository(
         return syncedCount
     }
 
-    suspend fun syncRealDeviceUsage() {
+    suspend fun syncRealDeviceUsage(runHousekeeping: Boolean = false) {
         val todayKey = dateKeyForOffset(0)
         syncDailyAllowanceWithSchedules(todayKey)
-        purgeExpiredVaultLots()
-        settleExpiredWindows()
-        evaluateStrictDayRewards()
+        if (runHousekeeping) {
+            purgeExpiredVaultLots()
+            settleExpiredWindows()
+            evaluateStrictDayRewards()
+        }
         val rules = dao.getAppRulesSnapshot()
         if (rules.isEmpty()) return
         val usageMap = UsageStatsTracker.queryTodayUsageMinutes(
@@ -884,39 +946,57 @@ class AccessRepository(
     }
 
     suspend fun togglePlatformShield(packageName: String) {
-        val rule = dao.getAppRule(packageName) ?: return
-        dao.upsertAppRule(
-            rule.copy(
-                shieldEnabled = !rule.shieldEnabled,
-                strictLockdown = if (rule.shieldEnabled) false else rule.strictLockdown,
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
+        val rules = dao.getAppRulesSnapshot()
+        val now = System.currentTimeMillis()
+        val updatedRules = rules.map { rule ->
+            if (rule.packageName == packageName) {
+                val nextShield = !rule.shieldEnabled
+                rule.copy(
+                    shieldEnabled = nextShield,
+                    strictLockdown = if (!nextShield) false else rule.strictLockdown,
+                    updatedAtMs = now
+                )
+            } else {
+                rule
+            }
+        }
+        dao.upsertAppRules(updatedRules)
+        syncGlobalStrictWithRules(updatedRules)
     }
 
     suspend fun togglePlatformStrictLockdown(packageName: String) {
-        val rule = dao.getAppRule(packageName) ?: return
-        val nextLockdown = !rule.strictLockdown
-        dao.upsertAppRule(
-            rule.copy(
-                shieldEnabled = if (nextLockdown) true else rule.shieldEnabled,
-                strictLockdown = nextLockdown,
-                updatedAtMs = System.currentTimeMillis()
-            )
-        )
+        val rules = dao.getAppRulesSnapshot()
+        val now = System.currentTimeMillis()
+        val updatedRules = rules.map { rule ->
+            if (rule.packageName == packageName) {
+                val nextLockdown = !rule.strictLockdown
+                rule.copy(
+                    shieldEnabled = if (nextLockdown) true else rule.shieldEnabled,
+                    strictLockdown = nextLockdown,
+                    updatedAtMs = now
+                )
+            } else {
+                rule
+            }
+        }
+        dao.upsertAppRules(updatedRules)
+        syncGlobalStrictWithRules(updatedRules)
     }
 
     suspend fun toggleGlobalStrictMode() {
         val state = dao.getUserStateSnapshot() ?: UserWellbeingStateEntity()
-        val nextStrict = !state.strictModeEnabled
-        dao.upsertUserState(state.copy(strictModeEnabled = nextStrict))
-        val rules = dao.getAppRulesSnapshot().map { rule ->
+        val rules = dao.getAppRulesSnapshot()
+        val anyShielded = rules.any { it.shieldEnabled }
+        val nextStrict = if (anyShielded) !state.strictModeEnabled else false
+        val now = System.currentTimeMillis()
+        val updatedRules = rules.map { rule ->
             rule.copy(
                 strictLockdown = if (rule.shieldEnabled) nextStrict else false,
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = now
             )
         }
-        dao.upsertAppRules(rules)
+        dao.upsertAppRules(updatedRules)
+        dao.upsertUserState(state.copy(strictModeEnabled = computeSyncedStrictModeFlag(updatedRules)))
     }
 
     suspend fun startFocusLockdown(durationMinutes: Int) {
@@ -926,18 +1006,10 @@ class AccessRepository(
         val state = dao.getUserStateSnapshot() ?: UserWellbeingStateEntity()
         dao.upsertUserState(
             state.copy(
-                strictModeEnabled = true,
                 focusLockdownUntilMs = untilMs,
                 focusLockdownDurationMins = clamped
             )
         )
-        val rules = dao.getAppRulesSnapshot().map { rule ->
-            rule.copy(
-                strictLockdown = if (rule.shieldEnabled) true else false,
-                updatedAtMs = now
-            )
-        }
-        dao.upsertAppRules(rules)
     }
 
     suspend fun checkAndCompleteExpiredFocusLockdown(): FocusLockdownCompletion = settlementMutex.withLock {
@@ -953,17 +1025,12 @@ class AccessRepository(
 
         dao.upsertUserState(
             state.copy(
-                strictModeEnabled = false,
                 focusLockdownUntilMs = 0L,
                 focusLockdownDurationMins = 0,
                 completedFocusSessions = state.completedFocusSessions + 1,
                 focusPoints = state.focusPoints + pointsEarned
             )
         )
-        val rules = dao.getAppRulesSnapshot().map {
-            it.copy(strictLockdown = false, updatedAtMs = now)
-        }
-        dao.upsertAppRules(rules)
 
         if (vaultBonus > 0) {
             depositVaultLot(
@@ -992,58 +1059,21 @@ class AccessRepository(
     }
 
     suspend fun cancelFocusLockdownEarly() {
-        val now = System.currentTimeMillis()
         val state = dao.getUserStateSnapshot() ?: UserWellbeingStateEntity()
         dao.upsertUserState(
             state.copy(
-                strictModeEnabled = false,
                 focusLockdownUntilMs = 0L,
                 focusLockdownDurationMins = 0
             )
         )
-        val rules = dao.getAppRulesSnapshot().map {
-            it.copy(strictLockdown = false, updatedAtMs = now)
-        }
-        dao.upsertAppRules(rules)
     }
 
-    suspend fun recordShieldInterception(packageName: String) {
-        val now = System.currentTimeMillis()
-        val rule = dao.getAppRule(packageName) ?: return
-        dao.upsertAppRule(
-            rule.copy(
-                blockedCount = rule.blockedCount + 1,
-                updatedAtMs = now
-            )
-        )
-        val todayKey = dateKeyForOffset(0)
-        val existing = dao.getDailyRecord(todayKey)
-        val state = dao.getUserStateSnapshot() ?: UserWellbeingStateEntity()
-        val isShortForm = rule.category == PlatformCategory.SHORT_FORM.name
-        val nextRecord = if (existing != null) {
-            existing.copy(
-                shortFormBlocked = existing.shortFormBlocked + if (isShortForm) 1 else 0,
-                feedsBlocked = existing.feedsBlocked + if (!isShortForm) 1 else 0,
-                reclaimedMinutes = existing.reclaimedMinutes + 4,
-                urgeSpikes = existing.urgeSpikes + 1,
-                recoveryScore = (existing.recoveryScore + 1).coerceAtMost(100)
-            )
-        } else {
-            DailyWellbeingEntity(
-                dateKey = todayKey,
-                dailyLimitMinutes = state.dailyLimitMinutes,
-                scrolledMinutes = 0,
-                reclaimedMinutes = 4,
-                shortFormBlocked = if (isShortForm) 1 else 0,
-                feedsBlocked = if (!isShortForm) 1 else 0,
-                urgeSpikes = 1,
-                recoveryScore = 94,
-                settled = false,
-                shortFormSecondsTracked = 0
-            )
+    private suspend fun syncGlobalStrictWithRules(rules: List<MonitoredAppRuleEntity>) {
+        val synced = computeSyncedStrictModeFlag(rules)
+        val state = dao.getUserStateSnapshot() ?: return
+        if (state.strictModeEnabled != synced) {
+            dao.upsertUserState(state.copy(strictModeEnabled = synced))
         }
-        dao.upsertDailyRecord(nextRecord)
-        dao.upsertUserState(state.copy(focusPoints = state.focusPoints + 10))
     }
 
     suspend fun createCalendarSchedule(
@@ -1222,6 +1252,7 @@ class AccessRepository(
             }
         }
         dao.upsertAppRules(updated)
+        syncGlobalStrictWithRules(updated)
     }
 
     suspend fun deleteSchedule(scheduleId: String): Int {
@@ -1256,131 +1287,52 @@ class AccessRepository(
         return refundedMinutes
     }
 
+    /**
+     * Ends an open TIME_VAULT pass early, refunds any unused non-impulse minutes,
+     * and auto-deletes the settled Vault pass.
+     * DAILY_ALLOWANCE windows never bank mid-day — unused daily time settles automatically after 12:00 AM.
+     */
     suspend fun endWindowEarlyAndBank(scheduleId: String): Int = settlementMutex.withLock {
         val schedule = dao.getScheduleById(scheduleId) ?: return@withLock 0
         val todayKey = dateKeyForOffset(0)
         val now = System.currentTimeMillis()
 
-        if (schedule.daysOfWeekMask != 0 && schedule.lastSettledDateKey == todayKey) {
-            return@withLock 0
-        }
-        if (schedule.daysOfWeekMask == 0 &&
-            (schedule.status == ScheduleStatus.COMPLETED.name || schedule.status == ScheduleStatus.ENDED_EARLY.name)
-        ) {
-            return@withLock 0
-        }
-
-        val usedSeconds = if (schedule.daysOfWeekMask != 0 && schedule.lastActiveDateKey != todayKey) {
-            0
-        } else {
-            schedule.usedShortFormSeconds
-        }
-        val usedMins = ceil(usedSeconds / 60.0).toInt().coerceIn(0, schedule.durationMinutes)
-        val isImpulseBorrow = schedule.id.startsWith("imp_")
         val isVaultSpend = schedule.source == ScheduleSource.TIME_VAULT.name
-        val schedules = dao.getSchedulesSnapshot()
-        val strictPeriods = dao.getStrictPeriodsSnapshot()
-        val isStrictToday = strictPeriods.any { todayKey in it.startDateKey..it.endDateKey }
-
-        val savedMins = when {
-            isImpulseBorrow -> 0
-            isVaultSpend -> (schedule.durationMinutes - usedMins).coerceAtLeast(0)
-            isStrictToday -> 0
-            else -> {
-                val scheduledUnionToday = computeScheduledMinutesForDate(schedules, emptyList(), todayKey)
-                val todayRec = dao.getDailyRecord(todayKey)
-                val todayUsedMins = maxOf(
-                    todayRec?.scrolledMinutes ?: 0,
-                    ceil((todayRec?.shortFormSecondsTracked ?: 0) / 60.0).toInt()
-                )
-                val alreadyBankedToday = schedules
-                    .filter { it.source == ScheduleSource.DAILY_ALLOWANCE.name && it.lastSettledDateKey == todayKey }
-                    .sumOf { it.bankedMinutes.coerceAtLeast(0) }
-                val rawBankable = effectiveBankableMinutesForScheduleOnDate(schedule, todayKey)
-                val remainingDailyCap = (scheduledUnionToday - todayUsedMins - alreadyBankedToday).coerceAtLeast(0)
-                minOf(rawBankable, remainingDailyCap)
-            }
+        if (!isVaultSpend) {
+            // Daily allowance unused time only transfers to the Time Vault after 12:00 AM.
+            return@withLock 0
         }
 
-        dao.upsertSchedule(
-            schedule.copy(
-                status = if (schedule.daysOfWeekMask == 0) {
-                    if (savedMins > 0) ScheduleStatus.ENDED_EARLY.name else ScheduleStatus.COMPLETED.name
-                } else {
-                    schedule.status
-                },
-                bankedMinutes = savedMins,
-                lastSettledDateKey = todayKey
-            )
-        )
+        if (schedule.status == ScheduleStatus.COMPLETED.name || schedule.status == ScheduleStatus.ENDED_EARLY.name) {
+            if (schedule.calendarEventId > 0L) {
+                CalendarScheduleBridge.deleteScheduleEvent(context, schedule.calendarEventId)
+            }
+            dao.deleteSchedule(schedule.id)
+            return@withLock 0
+        }
 
-        if (savedMins > 0) {
+        val usedMins = ceil(schedule.usedShortFormSeconds / 60.0).toInt().coerceIn(0, schedule.durationMinutes)
+        val isImpulseBorrow = schedule.id.startsWith("imp_")
+        val refundMins = if (isImpulseBorrow) 0 else (schedule.durationMinutes - usedMins).coerceAtLeast(0)
+
+        if (refundMins > 0) {
             depositVaultLot(
-                minutes = savedMins,
+                minutes = refundMins,
                 isReward = false,
                 entryId = "early_${schedule.id}_$todayKey",
                 entryType = VaultEntryType.DEPOSIT_EARLY_END,
-                note = if (isVaultSpend) {
-                    "Ended ${schedule.targetName} Vault pass early (${usedMins}m used -> +${savedMins}m refunded • 7d)"
-                } else {
-                    "Ended ${schedule.targetName} early (${usedMins}m used -> +${savedMins}m saved • 7d)"
-                },
+                note = "Ended ${schedule.targetName} Vault pass early (${usedMins}m used -> +${refundMins}m refunded • 7d)",
                 nowMs = now,
-                bonusPoints = if (isVaultSpend) 0 else savedMins * 2,
-                alsoAddReclaimedToday = !isVaultSpend
-            )
-        }
-        return@withLock savedMins
-    }
-
-    /**
-     * Unified schedule-only settlement: settles today's active/eligible scheduled windows
-     * into Time Vault without double-counting a separate daily-limit layer.
-     */
-    suspend fun bankTodaysUnusedAllowance(): Result<Int> {
-        val todayKey = dateKeyForOffset(0)
-        val now = System.currentTimeMillis()
-        purgeExpiredVaultLots(now)
-
-        if (isStrictDayActiveToday()) {
-            return Result.failure(
-                IllegalStateException("Strict Lock-In Day active — +20m permanent Vault reward is credited automatically.")
+                bonusPoints = 0,
+                alsoAddReclaimedToday = false
             )
         }
 
-        val schedules = dao.getSchedulesSnapshot()
-        val calNow = Calendar.getInstance().apply { timeInMillis = now }
-        val nowMin = calNow.get(Calendar.HOUR_OF_DAY) * 60 + calNow.get(Calendar.MINUTE)
-
-        val eligibleToday = schedules.filter { sched ->
-            sched.source == ScheduleSource.DAILY_ALLOWANCE.name &&
-                isScheduleApplicableToDate(sched, todayKey) &&
-                sched.lastSettledDateKey != todayKey &&
-                (sched.daysOfWeekMask != 0 || (sched.status != ScheduleStatus.COMPLETED.name && sched.status != ScheduleStatus.ENDED_EARLY.name)) &&
-                nowMin >= sched.startMinuteOfDay
+        if (schedule.calendarEventId > 0L) {
+            CalendarScheduleBridge.deleteScheduleEvent(context, schedule.calendarEventId)
         }
-
-        if (eligibleToday.isEmpty()) {
-            val scheduledToday = computeScheduledMinutesForDate(schedules, emptyList(), todayKey)
-            return Result.failure(
-                IllegalStateException(
-                    if (scheduledToday == 0) {
-                        "No scroll window scheduled for today."
-                    } else {
-                        "Today's scheduled window hasn't started yet or is already settled."
-                    }
-                )
-            )
-        }
-
-        var bankedTotal = 0
-        for (sched in eligibleToday) {
-            bankedTotal += endWindowEarlyAndBank(sched.id)
-        }
-        if (bankedTotal <= 0) {
-            return Result.failure(IllegalStateException("No unused scheduled minutes left to bank today."))
-        }
-        return Result.success(bankedTotal)
+        dao.deleteSchedule(schedule.id)
+        return@withLock refundMins
     }
 
     /**
@@ -1471,16 +1423,6 @@ class AccessRepository(
             )
         )
         return Result.success(ptsCost to vaultCost)
-    }
-
-    suspend fun updateDailyLimitMinutes(minutes: Int) {
-        val clamped = minutes.coerceIn(15, 240)
-        val state = dao.getUserStateSnapshot() ?: UserWellbeingStateEntity()
-        dao.upsertUserState(state.copy(dailyLimitMinutes = clamped))
-        val todayKey = dateKeyForOffset(0)
-        dao.getDailyRecord(todayKey)?.let { today ->
-            dao.upsertDailyRecord(today.copy(dailyLimitMinutes = clamped))
-        }
     }
 
     suspend fun setAutoFreezeEnabled(enabled: Boolean) {
@@ -1952,10 +1894,114 @@ class AccessRepository(
             }
         }
 
-        fun dateKeyForOffset(daysOffset: Int): String {
-            val cal = Calendar.getInstance()
+        fun dateKeyForOffset(daysOffset: Int): String =
+            dateKeyForOffsetFrom(System.currentTimeMillis(), daysOffset)
+
+        fun dateKeyForEpoch(epochMs: Long): String =
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochMs))
+
+        fun dateKeyForOffsetFrom(nowMs: Long, daysOffset: Int): String {
+            val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
             cal.add(Calendar.DAY_OF_YEAR, daysOffset)
             return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+        }
+
+        /**
+         * Returns true ONLY once the calendar day [targetDateKey] is completely over (past 12:00 AM).
+         */
+        fun isDayOverForMidnightSettlement(targetDateKey: String, todayKey: String): Boolean {
+            return targetDateKey.isNotBlank() && targetDateKey < todayKey
+        }
+
+        /**
+         * Returns true if [schedule] is an already-open TIME_VAULT pass for today with unused seconds left.
+         * Open Vault passes stay active until their allotted seconds are used up (or until 12:00 AM).
+         */
+        fun isOpenVaultWindowEligible(
+            schedule: ScrollScheduleEntity,
+            nowMs: Long,
+            todayKey: String
+        ): Boolean {
+            if (schedule.source != ScheduleSource.TIME_VAULT.name) return false
+            if (schedule.daysOfWeekMask != 0) return false
+            if (schedule.status == ScheduleStatus.COMPLETED.name ||
+                schedule.status == ScheduleStatus.ENDED_EARLY.name
+            ) {
+                return false
+            }
+            val budgetSec = schedule.durationMinutes * 60
+            if (schedule.usedShortFormSeconds >= budgetSec) return false
+            val schedDateKey = dateKeyForEpoch(schedule.startEpochMs)
+            if (schedDateKey != todayKey) return false
+            return schedule.status == ScheduleStatus.ACTIVE.name || nowMs >= schedule.startEpochMs
+        }
+
+        /**
+         * Returns true if a TIME_VAULT schedule is settled, completely used up, or from a past day
+         * (after 12:00 AM) and should therefore be auto-deleted.
+         */
+        fun shouldAutoDeleteSettledVaultSchedule(
+            schedule: ScrollScheduleEntity,
+            nowMs: Long,
+            todayKey: String
+        ): Boolean {
+            if (schedule.source != ScheduleSource.TIME_VAULT.name) return false
+            if (schedule.status == ScheduleStatus.COMPLETED.name ||
+                schedule.status == ScheduleStatus.ENDED_EARLY.name
+            ) {
+                return true
+            }
+            val budgetSec = schedule.durationMinutes * 60
+            if (schedule.usedShortFormSeconds >= budgetSec) return true
+            val schedDateKey = dateKeyForEpoch(schedule.startEpochMs)
+            return isDayOverForMidnightSettlement(schedDateKey, todayKey)
+        }
+
+        /**
+         * Selects the active scroll window with strict priority:
+         * 1) Already-open TIME_VAULT pass with remaining seconds (oldest opened first) — NEVER preempted by popups.
+         * 2) Active DAILY_ALLOWANCE scheduled window with remaining seconds.
+         * Returns null ONLY when all open Vault time and active scheduled time are exhausted.
+         */
+        fun selectPrioritizedActiveWindow(
+            schedules: List<ScrollScheduleEntity>,
+            normalizedPkg: String?,
+            nowMs: Long,
+            todayKey: String
+        ): ScrollScheduleEntity? {
+            val matchingPkg = if (normalizedPkg == null) {
+                schedules
+            } else {
+                schedules.filter { it.targetPackage == normalizedPkg || it.targetPackage == "ALL" }
+            }
+
+            // Priority 1: Already-open TIME_VAULT time with remaining usage seconds
+            val openVault = matchingPkg
+                .filter { isOpenVaultWindowEligible(it, nowMs, todayKey) }
+                .minByOrNull { it.startEpochMs }
+            if (openVault != null) return openVault
+
+            // Priority 2: Active DAILY_ALLOWANCE window with remaining usage seconds
+            val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+            val nowMinuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+
+            return matchingPkg.firstOrNull { sched ->
+                if (sched.source != ScheduleSource.DAILY_ALLOWANCE.name) return@firstOrNull false
+                val budgetSec = sched.durationMinutes * 60
+                if (sched.daysOfWeekMask != 0) {
+                    val todayIncluded = CalendarScheduleBridge.isTodayIncludedInMask(sched.daysOfWeekMask, nowMs)
+                    val notSettledToday = sched.lastSettledDateKey != todayKey
+                    val insideTimeOfDay = nowMinuteOfDay in sched.startMinuteOfDay until sched.endMinuteOfDay
+                    val usedSec = if (sched.lastActiveDateKey == todayKey) sched.usedShortFormSeconds else 0
+                    todayIncluded && notSettledToday && insideTimeOfDay && usedSec < budgetSec
+                } else {
+                    val endMs = sched.startEpochMs + sched.durationMinutes * 60_000L
+                    val insideSpan = nowMs in sched.startEpochMs..endMs
+                    val validStatus = sched.status == ScheduleStatus.ACTIVE.name ||
+                        sched.status == ScheduleStatus.UPCOMING.name
+                    insideSpan && validStatus && sched.usedShortFormSeconds < budgetSec
+                }
+            }
         }
 
         fun daysBetweenInclusive(startDateKey: String, endDateKey: String): Int {
@@ -1969,6 +2015,11 @@ class AccessRepository(
             } catch (_: Exception) {
                 1
             }
+        }
+
+        fun computeSyncedStrictModeFlag(rules: List<MonitoredAppRuleEntity>): Boolean {
+            val shielded = rules.filter { it.shieldEnabled }
+            return shielded.isNotEmpty() && shielded.all { it.strictLockdown }
         }
 
         fun defaultMonitoredPlatforms(): List<MonitoredAppRuleEntity> = listOf(
@@ -2029,7 +2080,7 @@ class AccessRepository(
             ),
             MonitoredAppRuleEntity(
                 packageName = "com.twitter.android",
-                displayName = "X Feed",
+                displayName = "X Video",
                 shortCode = "X",
                 category = PlatformCategory.FEEDS.name,
                 finish = SculpturalFinish.FROSTED_OBSIDIAN.name,
@@ -2040,7 +2091,7 @@ class AccessRepository(
             ),
             MonitoredAppRuleEntity(
                 packageName = "com.reddit.frontpage",
-                displayName = "Reddit Feed",
+                displayName = "Reddit Watch",
                 shortCode = "RD",
                 category = PlatformCategory.FEEDS.name,
                 finish = SculpturalFinish.BRUSHED_COPPER.name,

@@ -10,6 +10,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -85,6 +86,10 @@ object GoogleAuthManager {
                 } else {
                     onUnauthenticated()
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: NoCredentialException) {
+                onUnauthenticated()
             } catch (_: Exception) {
                 onUnauthenticated()
             }
@@ -135,6 +140,8 @@ object GoogleAuthManager {
                     Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}")
                 }
                 onCancelled()
+            } catch (_: NoCredentialException) {
+                onError("No Google account available on this device.")
             } catch (e: Exception) {
                 if (BuildConfig.DEBUG) {
                     Log.e("Auth", "Google Sign-In failed", e)

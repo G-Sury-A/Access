@@ -61,6 +61,7 @@ import com.example.ui.theme.AccessTokens
 import com.example.viewmodel.AccessUiState
 import com.example.viewmodel.AchievementUiItem
 import java.text.NumberFormat
+import java.util.Calendar
 import java.util.Locale
 
 private enum class InsightsSectionTab(val label: String) {
@@ -240,15 +241,32 @@ fun InsightsRewardsScreen(
 
                                 Spacer(modifier = Modifier.height(18.dp))
 
-                                // Clean 7-day consistency rings
-                                val weekDays = listOf("M", "T", "W", "T", "F", "S", "S")
+                                // Clean 7-day consistency rings ending on Today
                                 val activeDots = state.userState.currentStreak.coerceIn(1, 7)
+                                val trailingDays = remember(state.nowClockMs, activeDots) {
+                                    (6 downTo 0).map { daysAgo ->
+                                        val cal = Calendar.getInstance().apply {
+                                            timeInMillis = state.nowClockMs
+                                            add(Calendar.DAY_OF_YEAR, -daysAgo)
+                                        }
+                                        val letter = when (cal.get(Calendar.DAY_OF_WEEK)) {
+                                            Calendar.MONDAY -> "M"
+                                            Calendar.TUESDAY -> "T"
+                                            Calendar.WEDNESDAY -> "W"
+                                            Calendar.THURSDAY -> "T"
+                                            Calendar.FRIDAY -> "F"
+                                            Calendar.SATURDAY -> "S"
+                                            else -> "S"
+                                        }
+                                        val completed = daysAgo < activeDots
+                                        Triple(letter, completed, daysAgo == 0)
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    weekDays.forEachIndexed { idx, letter ->
-                                        val completed = idx < activeDots
+                                    trailingDays.forEach { (letter, completed, isToday) ->
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Box(
                                                 modifier = Modifier
@@ -267,18 +285,19 @@ fun InsightsRewardsScreen(
                                                         modifier = Modifier.size(16.dp)
                                                     )
                                                 } else {
-                                                    Text(
-                                                        text = letter,
-                                                        style = AccessMonoStyles.TelemetrySmall,
-                                                        color = colors.taupe
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(colors.stone.copy(alpha = 0.6f))
                                                     )
                                                 }
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
                                             Text(
-                                                text = letter,
+                                                text = if (isToday) "Today" else letter,
                                                 style = AccessMonoStyles.TelemetrySmall,
-                                                color = if (completed) colors.espresso else colors.stone
+                                                color = if (completed || isToday) colors.espresso else colors.stone
                                             )
                                         }
                                     }

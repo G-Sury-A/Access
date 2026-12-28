@@ -16,6 +16,21 @@
 # debugging stack traces.
 #-keepattributes SourceFile,LineNumberTable
 
+# Strip debug/verbose/info/warning Android Log calls in release builds
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+    public static int w(...);
+}
+
+# Preserve @Keep annotated classes and members
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep *;
+}
+
 # Keep zero-argument constructors for Jetpack Glance ActionCallback classes
 -keep class * implements androidx.glance.appwidget.action.ActionCallback {
     public <init>();
@@ -30,3 +45,12 @@
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class * { *; }
 
+# Keep Jetpack Credential Manager & Google Identity service loaders in R8
+-if class androidx.credentials.CredentialManager
+-keep class androidx.credentials.playservices.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+
+# Coroutines fast-path optimization safety
+-dontwarn kotlinx.coroutines.debug.**
+-dontwarn java.lang.instrument.ClassFileTransformer
+-dontwarn sun.misc.SignalHandler

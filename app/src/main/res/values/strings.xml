@@ -9,7 +9,7 @@
     <string name="nav_insights">Insights</string>
     <string name="strict_mode">Strict Mode</string>
     <string name="short_form_label">Short-Form</string>
-    <string name="feeds_label">Feeds</string>
+    <string name="feeds_label">Video Feeds</string>
     <string name="time_reclaimed">Time Reclaimed</string>
     <string name="scrolls_blocked">Scrolls Blocked</string>
     <string name="focus_streak">Focus Streak</string>

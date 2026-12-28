@@ -73,6 +73,7 @@ import com.example.ui.components.AccessIconCircleButton
 import com.example.ui.components.AccessSecondaryPillButton
 import com.example.ui.components.AccessSegmentedControl
 import com.example.ui.components.AccessTopBar
+import com.example.ui.components.PlatformBrandIcon
 import com.example.ui.components.SettingsGearButton
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
@@ -110,7 +111,6 @@ fun TimeVaultScreen(
     onStartVaultWindowNow: (String) -> Unit,
     onEndWindowEarly: (String) -> Unit,
     onDeleteSchedule: (String) -> Unit,
-    onBankTodaysUnused: () -> Unit,
     onCreateStrictPeriod: (
         label: String,
         startDateKey: String,
@@ -151,7 +151,6 @@ fun TimeVaultScreen(
     val timeFmt = remember { SimpleDateFormat("h:mm a", Locale.US) }
     val activeNow = state.activeWindowNow
     val pendingBankable = state.todayPendingScheduleBankableMinutes
-    val canBankToday = state.hasUnsettledStartedScheduleToday && pendingBankable > 0 && !state.isStrictDayToday
     val canUseVault = state.userState.vaultBalanceMinutes > 0 && !state.isStrictDayToday
 
     Box(
@@ -325,7 +324,7 @@ fun TimeVaultScreen(
                     item {
                         BentoCard(
                             modifier = Modifier.fillMaxWidth(),
-                            showDotMatrix = state.todayBankedFromSchedulesMinutes > 0 && !canBankToday
+                            showDotMatrix = state.isStrictDayToday
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -363,10 +362,10 @@ fun TimeVaultScreen(
                                     Text(
                                         text = when {
                                             state.isStrictDayToday -> "Regular windows paused • +20m reward"
-                                            canBankToday -> "Settle now to bank +${pendingBankable}m (7d)"
-                                            state.todayBankedFromSchedulesMinutes > 0 ->
-                                                "+${state.todayBankedFromSchedulesMinutes}m unused banked today"
-                                            else -> "Unused scheduled time banks automatically"
+                                            pendingBankable > 0 -> "${pendingBankable}m unused • auto-banks after 12:00 AM"
+                                            state.todayScheduledAllowanceMinutes > 0 ->
+                                                "Unused time auto-banks after 12:00 AM"
+                                            else -> "Unused scheduled time auto-banks after 12:00 AM"
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.taupe,
@@ -375,21 +374,26 @@ fun TimeVaultScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(10.dp))
-                                AccessSecondaryPillButton(
-                                    text = when {
-                                        state.isStrictDayToday -> "Strict"
-                                        canBankToday -> "+${pendingBankable}m"
-                                        state.todayBankedFromSchedulesMinutes > 0 -> "+${state.todayBankedFromSchedulesMinutes}m"
-                                        state.todayScheduledAllowanceMinutes > 0 -> "Auto"
-                                        else -> "0m"
-                                    },
-                                    enabled = canBankToday,
-                                    containerColor = if (canBankToday) colors.terracotta else colors.softSurface,
-                                    contentColor = if (canBankToday) colors.onTerracotta else colors.taupe,
-                                    playHaptic = false,
-                                    onClick = onBankTodaysUnused,
-                                    testTag = "bank_today_button"
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (state.isStrictDayToday) colors.terracotta.copy(alpha = 0.14f)
+                                            else colors.softSurface
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        .testTag("today_allowance_status_badge")
+                                ) {
+                                    Text(
+                                        text = when {
+                                            state.isStrictDayToday -> "STRICT"
+                                            state.todayScheduledAllowanceMinutes > 0 -> "AUTO @ 12 AM"
+                                            else -> "SHIELDED"
+                                        },
+                                        style = AccessMonoStyles.TelemetrySmall,
+                                        color = if (state.isStrictDayToday) colors.terracotta else colors.taupe
+                                    )
+                                }
                             }
                         }
                     }
@@ -563,7 +567,7 @@ fun TimeVaultScreen(
                         item {
                             BentoCard(modifier = Modifier.fillMaxWidth()) {
                                 Text(
-                                    text = "Your ledger is empty. Unused scheduled minutes bank here for 7 days, while rewards stay permanent.",
+                                    text = "Your ledger is empty. Unused scheduled minutes auto-bank after 12:00 AM for 7 days, while rewards stay permanent.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.taupe
                                 )
@@ -780,11 +784,19 @@ private fun CalendarScheduleCard(
     val endStr = CalendarScheduleBridge.formatMinuteOfDay(schedule.endMinuteOfDay)
     val daysLabel = CalendarScheduleBridge.formatDaysSummary(schedule.daysOfWeekMask)
 
-    val liveRemainingSec = if (!isRecurring && isLiveNow) {
-        val endMs = schedule.startEpochMs + schedule.durationMinutes * 60_000L
-        ((endMs - nowClockMs) / 1000L).coerceAtLeast(0L)
+    val isImpulseVault = isVault && schedule.id.startsWith("imp_")
+    val vaultRemainingSec = if (isVault) {
+        ((schedule.durationMinutes * 60) - effectiveUsedSec).coerceAtLeast(0).toLong()
     } else {
         0L
+    }
+    val liveRemainingSec = when {
+        isVault && isLiveNow -> vaultRemainingSec
+        !isRecurring && isLiveNow -> {
+            val endMs = schedule.startEpochMs + schedule.durationMinutes * 60_000L
+            ((endMs - nowClockMs) / 1000L).coerceAtLeast(0L)
+        }
+        else -> 0L
     }
     val upcomingBadgeText = if (isUpcomingOneTime) {
         val minsUntil = ((schedule.startEpochMs - nowClockMs + 59_999L) / 60_000L).coerceAtLeast(1L)
@@ -797,11 +809,7 @@ private fun CalendarScheduleCard(
         null
     }
 
-    val nowCal = Calendar.getInstance().apply { timeInMillis = nowClockMs }
-    val nowMin = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
-    val canEndAndBankNow = !isSettledToday && !isStrictDayToday && (
-        isLiveNow || (isRecurring && CalendarScheduleBridge.isTodayIncludedInMask(schedule.daysOfWeekMask) && nowMin >= schedule.startMinuteOfDay)
-    )
+    val canEndVaultPassNow = isVault && isLiveNow && !isSettledToday && !isStrictDayToday
 
     BentoCard(
         modifier = Modifier
@@ -814,54 +822,74 @@ private fun CalendarScheduleCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = schedule.targetName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.espresso,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                when {
-                                    isLiveNow -> colors.matteBlack
-                                    isVault -> colors.terracotta.copy(alpha = 0.14f)
-                                    else -> colors.softSurface
-                                }
-                            )
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                PlatformBrandIcon(
+                    packageName = schedule.targetPackage,
+                    contentDescription = "${schedule.targetName} logo",
+                    size = 38.dp,
+                    cornerRadius = 11.dp
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = when {
-                                isLiveNow && !isRecurring -> "OPEN • ${formatCountdownClock(liveRemainingSec)}"
-                                isLiveNow -> "OPEN NOW"
-                                isStrictDayToday -> "STRICT PAUSE"
-                                upcomingBadgeText != null -> upcomingBadgeText
-                                isVault -> "VAULT"
-                                else -> daysLabel
-                            },
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = when {
-                                isLiveNow -> colors.onMatteBlack
-                                isVault -> colors.terracotta
-                                else -> colors.taupe
-                            }
+                            text = schedule.targetName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.espresso,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    when {
+                                        isLiveNow -> colors.matteBlack
+                                        isVault -> colors.terracotta.copy(alpha = 0.14f)
+                                        else -> colors.softSurface
+                                    }
+                                )
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    isLiveNow && !isRecurring -> "OPEN • ${formatCountdownClock(liveRemainingSec)}"
+                                    isLiveNow -> "OPEN NOW"
+                                    isStrictDayToday -> "STRICT PAUSE"
+                                    upcomingBadgeText != null -> upcomingBadgeText
+                                    isVault -> "VAULT"
+                                    else -> daysLabel
+                                },
+                                style = AccessMonoStyles.TelemetrySmall,
+                                color = when {
+                                    isLiveNow -> colors.onMatteBlack
+                                    isVault -> colors.terracotta
+                                    else -> colors.taupe
+                                }
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (isVault) {
+                            if (isLiveNow) {
+                                "Priority open pass • ${formatWindowDuration(schedule.durationMinutes)} • Auto-deletes"
+                            } else {
+                                "$startStr • ${formatWindowDuration(schedule.durationMinutes)} • Auto-deletes"
+                            }
+                        } else {
+                            "$startStr – $endStr • ${formatWindowDuration(schedule.durationMinutes)}"
+                        },
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.taupe
+                    )
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "$startStr – $endStr • ${formatWindowDuration(schedule.durationMinutes)}",
-                    style = AccessMonoStyles.TelemetrySmall,
-                    color = colors.taupe
-                )
             }
 
             IconButton(
@@ -907,13 +935,16 @@ private fun CalendarScheduleCard(
                 text = when {
                     isStrictDayToday -> "PAUSED"
                     !appliesToday && isRecurring -> "OFF TODAY"
+                    isVault && isLiveNow -> "PRIORITY • ${formatSecondsShort(vaultRemainingSec.toInt())} left"
                     isSettledToday && schedule.bankedMinutes > 0 -> "+${schedule.bankedMinutes}m BANKED"
                     isSettledToday -> "SETTLED"
-                    else -> "${bankableMins}m bankable"
+                    isVault -> "${bankableMins}m ready"
+                    else -> "${bankableMins}m @ 12 AM"
                 },
                 style = AccessMonoStyles.TelemetrySmall,
                 color = when {
                     isStrictDayToday || (!appliesToday && isRecurring) -> colors.taupe
+                    isVault && isLiveNow -> colors.sage
                     isSettledToday && schedule.bankedMinutes > 0 -> colors.sage
                     else -> colors.terracotta
                 }
@@ -938,9 +969,9 @@ private fun CalendarScheduleCard(
                 )
             }
 
-            if (canEndAndBankNow) {
+            if (canEndVaultPassNow) {
                 AccessSecondaryPillButton(
-                    text = "End +${bankableMins}m",
+                    text = if (!isImpulseVault && bankableMins > 0) "End +${bankableMins}m" else "End Pass",
                     icon = Icons.Rounded.Stop,
                     active = true,
                     playHaptic = false,

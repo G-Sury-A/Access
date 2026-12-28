@@ -388,7 +388,7 @@ fun SettingsScreen(
                         subtitle = when {
                             neural.autoGuardPausedByUser -> "Paused • Passive learning continues"
                             neural.isReady -> "Armed at ${thresholdPct}% urge threshold"
-                            else -> "Calibrating (${neural.eventCount}/12 signals)"
+                            else -> "Calibrating (Day ${neural.activeDaysObserved}/2 • ${neural.eventCount} signals)"
                         },
                         checked = !neural.autoGuardPausedByUser,
                         testTag = "settings_neural_autoguard_switch",

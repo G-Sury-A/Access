@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
+import com.example.BuildConfig
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.exp
@@ -17,7 +18,9 @@ import kotlin.math.sin
 object AccessSoundEngine {
 
     private const val SAMPLE_RATE = 44100
-    private val audioExecutor = Executors.newSingleThreadExecutor()
+    private val audioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "AccessSoundEngine").apply { isDaemon = true }
+    }
 
     @Volatile
     var enabled: Boolean = true
@@ -164,6 +167,7 @@ object AccessSoundEngine {
             var track: AudioTrack? = null
             try {
                 val pcm = producer()
+                if (pcm.isEmpty()) return@execute
                 val byteLength = pcm.size * 2
                 track = AudioTrack.Builder()
                     .setAudioAttributes(
@@ -190,7 +194,9 @@ object AccessSoundEngine {
                     Thread.sleep(sleepMs)
                 }
             } catch (e: Exception) {
-                Log.w("AccessSoundEngine", "Audio playback skipped: ${e.message}")
+                if (BuildConfig.DEBUG) {
+                    Log.w("AccessSoundEngine", "Audio playback skipped: ${e.message}")
+                }
             } finally {
                 try {
                     track?.stop()

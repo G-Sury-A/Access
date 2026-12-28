@@ -10,6 +10,7 @@ import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
 import com.example.R
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,7 +18,8 @@ import kotlinx.coroutines.launch
 
 object WidgetSyncCoordinator {
 
-    private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val coordinatorHandler = CoroutineExceptionHandler { _, _ -> }
+    private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + coordinatorHandler)
     private const val PREF_FILE = "access_widget_sync_meta"
     private const val KEY_LAST_PREVIEW_PUSH_MS = "last_preview_push_ms"
     private const val PREVIEW_REFRESH_MIN_INTERVAL_MS = 4L * 60L * 60L * 1000L // 4 hours (well under Android's ~2/hr quota)

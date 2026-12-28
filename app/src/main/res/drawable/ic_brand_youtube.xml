@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Clean white tile matching official YouTube app icon -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M0,0 L48,0 L48,48 L0,48 Z" />
+
+    <!-- Official YouTube crimson rounded play-pill silhouette -->
+    <path
+        android:fillColor="#FFFF0000"
+        android:pathData="M40.8,16.5 C40.4,14.9 39.2,13.7 37.6,13.3 C34.7,12.5 24,12.5 24,12.5 C24,12.5 13.3,12.5 10.4,13.3 C8.8,13.7 7.6,14.9 7.2,16.5 C6.5,19.4 6.5,24 6.5,24 C6.5,24 6.5,28.6 7.2,31.5 C7.6,33.1 8.8,34.3 10.4,34.7 C13.3,35.5 24,35.5 24,35.5 C24,35.5 34.7,35.5 37.6,34.7 C39.2,34.3 40.4,33.1 40.8,31.5 C41.5,28.6 41.5,24 41.5,24 C41.5,24 41.5,19.4 40.8,16.5 Z" />
+
+    <!-- Official centered white play triangle -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20.5,28.9 L29.6,24 L20.5,19.1 Z" />
+</vector>

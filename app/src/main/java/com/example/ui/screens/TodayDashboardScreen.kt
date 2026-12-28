@@ -95,22 +95,50 @@ fun TodayDashboardScreen(
         }
         .ifEmpty { listOf(0.25f, 0.45f, 0.3f, 0.55f, 0.35f) }
 
-    val totalTodayBudgetMinutes = state.todayScheduledAllowanceMinutes + state.todayVaultBonusMinutes
+    val todayKey = remember(state.nowClockMs) { AccessRepository.dateKeyForEpoch(state.nowClockMs) }
+    val isTodaySelected = state.selectedDateKey == todayKey
+    val isPastSelected = state.selectedDateKey < todayKey
+    val isStrictSelectedDay = remember(state.strictPeriods, state.selectedDateKey) {
+        state.strictPeriods.any { state.selectedDateKey in it.startDateKey..it.endDateKey }
+    }
+    val selectedDayShortLabel = state.dateStrip
+        .firstOrNull { it.dateKey == state.selectedDateKey }
+        ?.dayShort
+        ?.uppercase(java.util.Locale.US)
+        ?: state.selectedDateKey
+
+    val selectedUsedSeconds = if (isTodaySelected) {
+        state.scrolledTodaySeconds
+    } else {
+        maxOf(
+            dayRecord.shortFormSecondsTracked,
+            dayRecord.strictDayUsedSeconds,
+            dayRecord.scrolledMinutes * 60
+        )
+    }
+
+    val selectedBudgetMinutes = if (isTodaySelected) {
+        state.todayScheduledAllowanceMinutes + state.todayVaultBonusMinutes
+    } else {
+        state.selectedDateScheduledAllowanceMinutes
+    }
+    val vaultUsedWithZeroScheduleToday =
+        isTodaySelected && !isStrictSelectedDay && selectedBudgetMinutes == 0 && selectedUsedSeconds > 0
+
     val scrollProgress = when {
-        state.isStrictDayToday -> (
-            state.scrolledTodaySeconds.toFloat() / AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS.toFloat()
+        isStrictSelectedDay -> (
+            selectedUsedSeconds.toFloat() / AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS.toFloat()
             ).coerceIn(0f, 1f)
-        totalTodayBudgetMinutes > 0 -> (
-            state.scrolledTodaySeconds.toFloat() / (totalTodayBudgetMinutes * 60f)
+        selectedBudgetMinutes > 0 -> (
+            selectedUsedSeconds.toFloat() / (selectedBudgetMinutes * 60f)
             ).coerceIn(0f, 1f)
-        state.scrolledTodaySeconds > 0 -> 1f
+        selectedUsedSeconds > 0 -> 1f
         else -> 0f
     }
 
     val neural = state.neuralState
-    val strictPosture = state.userState.strictModeEnabled || state.isStrictDayToday
     val thresholdPct = (neural.sensitivityThreshold * 100).toInt()
-    val showNeuralAdvisory = neural.isEffectivelyArmed && !strictPosture && neural.currentRiskPercent >= thresholdPct
+    val showNeuralAdvisory = neural.isEffectivelyArmed && neural.currentRiskPercent >= thresholdPct
 
     Box(
         modifier = modifier
@@ -193,16 +221,20 @@ fun TodayDashboardScreen(
                         val activeWin = state.activeWindowNow
                         StatusDotLabel(
                             label = when {
+                                !isTodaySelected && isStrictSelectedDay -> "Strict Lock-In"
+                                !isTodaySelected && isPastSelected -> if (dayRecord.settled || selectedUsedSeconds == 0) "Day Settled" else "Completed"
+                                !isTodaySelected -> if (selectedBudgetMinutes > 0) "Scheduled" else "Reels Shielded"
                                 state.isStrictDayToday -> "Strict Lock-In"
                                 state.isFocusLockdownActive -> "Focus ${formatCountdownClock(state.focusLockdownRemainingSeconds)}"
                                 activeWin != null -> "Window Open"
-                                totalTodayBudgetMinutes == 0 -> "Reels Shielded"
+                                selectedBudgetMinutes == 0 -> "Reels Shielded"
                                 state.remainingDailyAllowanceMinutes > 0 -> "Shielded"
                                 else -> "Allowance Used"
                             },
                             dotColor = when {
+                                !isTodaySelected -> if (isStrictSelectedDay) colors.terracotta else colors.sage
                                 state.isStrictDayToday || state.isFocusLockdownActive || activeWin != null -> colors.terracotta
-                                totalTodayBudgetMinutes == 0 || state.remainingDailyAllowanceMinutes > 0 -> colors.sage
+                                selectedBudgetMinutes == 0 || state.remainingDailyAllowanceMinutes > 0 -> colors.sage
                                 else -> colors.terracotta
                             }
                         )
@@ -251,7 +283,7 @@ fun TodayDashboardScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Urge risk ${neural.currentRiskPercent}% — pause before opening feeds",
+                                text = "Urge risk ${neural.currentRiskPercent}% — pause before opening Reels & Shorts",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.espresso,
                                 maxLines = 1,
@@ -279,7 +311,7 @@ fun TodayDashboardScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("bento_scrolled_today"),
-                    showDotMatrix = state.isStrictDayToday
+                    showDotMatrix = isStrictSelectedDay
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -292,12 +324,12 @@ fun TodayDashboardScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Schedule,
-                                contentDescription = "Scrolled today",
+                                contentDescription = if (isTodaySelected) "Scrolled today" else "Scrolled $selectedDayShortLabel",
                                 tint = colors.terracotta,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "SCROLLED TODAY",
+                                text = if (isTodaySelected) "SCROLLED TODAY" else "SCROLLED • $selectedDayShortLabel",
                                 style = AccessMonoStyles.TelemetrySmall,
                                 color = colors.taupe
                             )
@@ -307,20 +339,21 @@ fun TodayDashboardScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(
-                                    if (state.isStrictDayToday) colors.terracotta.copy(alpha = 0.14f)
+                                    if (isStrictSelectedDay) colors.terracotta.copy(alpha = 0.14f)
                                     else colors.softSurface
                                 )
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = when {
-                                    state.isStrictDayToday -> "15M STRICT"
-                                    totalTodayBudgetMinutes > 0 ->
-                                        "${formatWindowDuration(totalTodayBudgetMinutes).uppercase()} ALLOWANCE"
+                                    isStrictSelectedDay -> "15M STRICT"
+                                    selectedBudgetMinutes > 0 ->
+                                        "${formatWindowDuration(selectedBudgetMinutes).uppercase()} ALLOWANCE"
+                                    vaultUsedWithZeroScheduleToday -> "VAULT USED"
                                     else -> "SHIELDED"
                                 },
                                 style = AccessMonoStyles.TelemetrySmall,
-                                color = if (state.isStrictDayToday) colors.terracotta else colors.taupe
+                                color = if (isStrictSelectedDay) colors.terracotta else colors.taupe
                             )
                         }
                     }
@@ -333,23 +366,30 @@ fun TodayDashboardScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         Text(
-                            text = formatSecondsShort(state.scrolledTodaySeconds),
+                            text = formatSecondsShort(selectedUsedSeconds),
                             style = MaterialTheme.typography.displayMedium.copy(fontSize = 36.sp),
                             color = colors.espresso,
                             modifier = Modifier.testTag("today_scrolled_value")
                         )
+                        val selectedRemainingMins = (selectedBudgetMinutes - (selectedUsedSeconds / 60)).coerceAtLeast(0)
                         Text(
                             text = when {
-                                state.isStrictDayToday ->
+                                isTodaySelected && state.isStrictDayToday ->
                                     "${formatCountdownClock(state.strictDayRemainingSeconds.toLong())} left"
-                                totalTodayBudgetMinutes > 0 ->
+                                isTodaySelected && selectedBudgetMinutes > 0 ->
                                     "${formatWindowDuration(state.remainingDailyAllowanceMinutes)} left"
+                                isTodaySelected && vaultUsedWithZeroScheduleToday ->
+                                    "Protected now"
+                                !isTodaySelected && selectedBudgetMinutes > 0 ->
+                                    if (isPastSelected) "${formatWindowDuration(selectedRemainingMins)} unused"
+                                    else "${formatWindowDuration(selectedBudgetMinutes)} planned"
+                                !isTodaySelected && isPastSelected -> "Day settled"
                                 else -> "Tap to schedule"
                             },
                             style = AccessMonoStyles.TelemetryMedium,
                             color = when {
-                                totalTodayBudgetMinutes == 0 && !state.isStrictDayToday -> colors.taupe
-                                scrollProgress >= 0.85f -> colors.terracotta
+                                selectedBudgetMinutes == 0 && !isStrictSelectedDay -> colors.taupe
+                                scrollProgress >= 0.85f && (isStrictSelectedDay || selectedBudgetMinutes > 0) -> colors.terracotta
                                 else -> colors.sage
                             }
                         )
@@ -357,9 +397,10 @@ fun TodayDashboardScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    val isBudgetNearCap = (isStrictSelectedDay || selectedBudgetMinutes > 0) && scrollProgress >= 0.85f
                     LinearProgressIndicator(
                         progress = { scrollProgress },
-                        color = if (scrollProgress >= 0.85f) colors.terracotta else colors.espresso,
+                        color = if (isBudgetNearCap) colors.terracotta else colors.espresso,
                         trackColor = colors.softSurface,
                         modifier = Modifier
                             .fillMaxWidth()

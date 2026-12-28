@@ -67,6 +67,7 @@ import com.example.service.AccessSoundEngine
 import com.example.ui.components.AccessSecondaryPillButton
 import com.example.ui.components.AccessTopBar
 import com.example.ui.components.CurvedRadialDialOverlay
+import com.example.ui.components.PlatformBrandIcon
 import com.example.ui.components.SculpturalAppEmblem
 import com.example.ui.components.SettingsGearButton
 import com.example.ui.components.tactilePressScale
@@ -82,7 +83,6 @@ fun ShieldControlScreen(
     onTogglePlatformLockdown: (String) -> Unit,
     onStartFocusLockdown: (durationMinutes: Int) -> Unit,
     onCancelFocusLockdown: () -> Unit,
-    onTestInterception: (packageName: String, displayName: String) -> Unit,
     onBorrowImpulse: (
         targetPackage: String,
         targetName: String,
@@ -141,14 +141,6 @@ fun ShieldControlScreen(
                 subtitleAccent = lockdownActive || state.isStrictDayToday,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 trailing = {
-                    AccessSecondaryPillButton(
-                        text = if (lockdownActive) formatCountdownClock(remainingSec) else "Dial",
-                        icon = Icons.Rounded.Timer,
-                        iconTint = colors.terracotta,
-                        active = lockdownActive,
-                        onClick = { showRadialDial = true },
-                        testTag = "open_radial_dial_button"
-                    )
                     SettingsGearButton(
                         onClick = onOpenSettings,
                         hasSetupAlert = !state.accessibilityEnabled
@@ -333,14 +325,14 @@ fun ShieldControlScreen(
                             .padding(bottom = 24.dp),
                         contentAlignment = Alignment.BottomCenter
                     ) {
+                        val isLocked = rule.shieldEnabled && (rule.strictLockdown || lockdownActive || state.isStrictDayToday)
                         SculpturalAppEmblem(
                             rule = rule,
+                            isLocked = isLocked,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1.22f)
                         )
-
-                        val isLocked = rule.shieldEnabled && (rule.strictLockdown || lockdownActive || state.isStrictDayToday)
                         val pillBg = if (isLocked) colors.matteBlack else colors.frostedPill
                         val pillFg = if (isLocked) colors.onMatteBlack else colors.espresso
                         val dotColor = when {
@@ -424,24 +416,37 @@ fun ShieldControlScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = activeRule.displayName,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = colors.espresso,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                PlatformBrandIcon(
+                                    packageName = activeRule.packageName,
+                                    contentDescription = "${activeRule.displayName} logo",
+                                    size = 40.dp,
+                                    cornerRadius = 11.dp,
+                                    dimmed = !activeRule.shieldEnabled
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = if (activeRule.shieldEnabled) {
-                                        "${shortFormScopeTag(activeRule.packageName)} • ${activeRule.blockedCount} BLOCKED"
-                                    } else {
-                                        "ACCESSIBILITY OFF • EXCLUDED"
-                                    },
-                                    style = AccessMonoStyles.TelemetrySmall,
-                                    color = if (activeRule.shieldEnabled) colors.taupe else colors.stone
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activeRule.displayName,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = colors.espresso,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (activeRule.shieldEnabled) {
+                                            "${shortFormScopeTag(activeRule.packageName)} • ${activeRule.blockedCount} BLOCKED"
+                                        } else {
+                                            "ACCESSIBILITY OFF • EXCLUDED"
+                                        },
+                                        style = AccessMonoStyles.TelemetrySmall,
+                                        color = if (activeRule.shieldEnabled) colors.taupe else colors.stone
+                                    )
+                                }
                             }
 
                             Spacer(modifier = Modifier.width(8.dp))
@@ -475,13 +480,13 @@ fun ShieldControlScreen(
                             )
 
                             AccessSecondaryPillButton(
-                                text = "2× Pop-up",
+                                text = "Vault Borrow",
                                 icon = Icons.Rounded.Bolt,
                                 containerColor = colors.terracotta,
                                 contentColor = colors.onTerracotta,
                                 onClick = { showImpulsePopup = true },
                                 modifier = Modifier.weight(1f),
-                                testTag = "test_shield_button"
+                                testTag = "impulse_borrow_button"
                             )
                         }
                     }
@@ -525,14 +530,12 @@ fun ShieldControlScreen(
         // In-app 2x Vault Interest Impulse Borrow Modal
         if (showImpulsePopup && activeRule != null) {
             ImpulseBorrowPopupDialog(
+                platformPackageName = activeRule.packageName,
                 platformName = activeRule.displayName,
                 vaultBalanceMinutes = state.userState.vaultBalanceMinutes,
                 isStrictDayToday = state.isStrictDayToday,
                 isFocusLockdownActive = lockdownActive,
-                onDismissStayFocused = {
-                    showImpulsePopup = false
-                    onTestInterception(activeRule.packageName, activeRule.displayName)
-                },
+                onDismissStayFocused = { showImpulsePopup = false },
                 onBorrowMinutes = { mins ->
                     onBorrowImpulse(activeRule.packageName, activeRule.displayName, mins) { success, _ ->
                         if (success) showImpulsePopup = false
@@ -623,19 +626,13 @@ private fun MonitoredAppsScopeCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (rule.shieldEnabled) colors.matteBlack else colors.softSurface),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = rule.shortCode,
-                        style = AccessMonoStyles.TelemetrySmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (rule.shieldEnabled) colors.onMatteBlack else colors.taupe
-                    )
-                }
+                PlatformBrandIcon(
+                    packageName = rule.packageName,
+                    contentDescription = "${rule.displayName} logo",
+                    size = 40.dp,
+                    cornerRadius = 11.dp,
+                    dimmed = !rule.shieldEnabled
+                )
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(

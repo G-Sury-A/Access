@@ -84,7 +84,6 @@ data class NeuralUiState(
     val interventionMode: String
         get() = when {
             autoGuardPausedByUser -> "Interventions Paused"
-            strictModeActive -> "Strict Auto-Guard"
-            else -> "Gentle Advisory"
+            else -> "Top Priority Auto-Guard"
         }
 }

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Official Facebook royal blue backdrop -->
+    <path
+        android:fillColor="#FF1877F2"
+        android:pathData="M0,0 L48,0 L48,48 L0,48 Z" />
+
+    <!-- Official bold white lowercase f stem -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M32.4,31.2 L33.6,23.7 L26.3,23.7 L26.3,18.9 C26.3,16.8 27.3,14.8 30.6,14.8 L34.0,14.8 L34.0,8.4 C34.0,8.4 30.9,7.9 28.0,7.9 C21.9,7.9 18.0,11.6 18.0,18.2 L18.0,23.7 L11.4,23.7 L11.4,31.2 L18.0,31.2 L18.0,48.0 L26.3,48.0 L26.3,31.2 Z" />
+</vector>

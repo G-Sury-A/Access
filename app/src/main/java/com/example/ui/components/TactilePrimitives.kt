@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -369,85 +370,149 @@ fun HairlineSparkline(
 }
 
 /**
- * Sculptural 3D App Emblem — studio-rendered 3D monolith artwork with nocturnal volcanic-slate
- * rim-lighting vignette in Dark Mode and optional frosted-glass lockdown veil + `+` dot-matrix.
+ * Architectural Studio Brand Showcase — presents each platform's authentic official brand logo
+ * on a sculpted frosted pedestal with subtle brand-tinted ambient rim-lighting, a short-form
+ * scope pill badge, and optional frosted-glass lockdown veil + `+` dot-matrix.
  */
 @Composable
 fun SculpturalAppEmblem(
     rule: MonitoredAppRuleEntity,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLocked: Boolean = rule.shieldEnabled && rule.strictLockdown
 ) {
     val colors = AccessTokens.colors
-    val drawableRes = when (rule.packageName) {
-        "com.instagram.android" -> R.drawable.img_emblem_instagram_1795941473324
-        "com.google.android.youtube" -> R.drawable.img_emblem_youtube_1795941485511
-        "com.zhiliaoapp.musically" -> R.drawable.img_emblem_tiktok_1795941475325
-        else -> R.drawable.img_emblem_feeds_1795941478340
-    }
-    val needsSculptedPlaque = rule.packageName !in setOf(
-        "com.instagram.android",
-        "com.google.android.youtube",
-        "com.zhiliaoapp.musically"
-    )
+    val primaryGlow = platformBrandGlowColor(rule.packageName)
+    val secondaryGlow = platformBrandSecondaryGlow(rule.packageName)
+    val scopeBadge = platformShortFormBadgeLabel(rule.packageName)
+    val isDark = colors.isDark
+    val dimAlpha = if (rule.shieldEnabled) 1f else 0.45f
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(32.dp))
-            .background(colors.card),
+            .background(
+                if (isDark) Color(0xFF191614) else colors.card
+            )
+            .border(
+                width = 1.dp,
+                color = if (isDark) {
+                    WarmAlabaster.copy(alpha = 0.08f)
+                } else {
+                    colors.stone.copy(alpha = 0.22f)
+                },
+                shape = RoundedCornerShape(32.dp)
+            ),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = drawableRes),
-            contentDescription = "${rule.displayName} sculptural 3D emblem",
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
+        // Subtle directional brand-tinted studio lighting wash
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            primaryGlow.copy(alpha = (if (isDark) 0.26f else 0.14f) * dimAlpha),
+                            secondaryGlow.copy(alpha = (if (isDark) 0.10f else 0.05f) * dimAlpha),
+                            Color.Transparent
+                        ),
+                        radius = 460f
+                    )
+                )
         )
 
-        // Nocturnal smoked basalt directional rim-lighting mood veil in dark mode
-        if (colors.isDark) {
+        // Subtle architectural '+' dot-matrix backdrop
+        PlusDotMatrixOverlay(
+            modifier = Modifier.fillMaxSize(),
+            color = if (isDark) WarmAlabaster.copy(alpha = 0.045f) else colors.espresso.copy(alpha = 0.05f),
+            spacingDp = 24.dp
+        )
+
+        // Nocturnal smoked basalt bottom vignette for cohesive card grounding
+        if (isDark) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                SmokedBasaltCanvas.copy(alpha = 0.28f),
                                 Color.Transparent,
-                                colors.warmBronze.copy(alpha = 0.56f),
-                                SmokedBasaltCanvas.copy(alpha = 0.72f)
+                                Color.Transparent,
+                                SmokedBasaltCanvas.copy(alpha = 0.58f)
                             )
                         )
                     )
             )
         }
 
-        if (needsSculptedPlaque) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(18.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.frostedPill)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = rule.shortCode,
-                    style = AccessMonoStyles.TelemetryMedium,
-                    color = colors.espresso
+        // Sculpted frosted studio pedestal framing the official brand logo
+        Box(
+            modifier = Modifier
+                .size(116.dp)
+                .shadow(
+                    elevation = if (isDark) 18.dp else 12.dp,
+                    shape = RoundedCornerShape(30.dp),
+                    ambientColor = primaryGlow.copy(alpha = 0.35f),
+                    spotColor = primaryGlow.copy(alpha = 0.45f)
                 )
-            }
+                .clip(RoundedCornerShape(30.dp))
+                .background(
+                    if (isDark) {
+                        Color(0xFF231F1D).copy(alpha = 0.92f)
+                    } else {
+                        Color.White.copy(alpha = 0.92f)
+                    }
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (isDark) {
+                        WarmAlabaster.copy(alpha = 0.14f)
+                    } else {
+                        colors.stone.copy(alpha = 0.28f)
+                    },
+                    shape = RoundedCornerShape(30.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            PlatformBrandIcon(
+                packageName = rule.packageName,
+                contentDescription = "${rule.displayName} official logo",
+                size = 86.dp,
+                cornerRadius = 22.dp,
+                dimmed = !rule.shieldEnabled
+            )
         }
 
-        // Frosted-glass veil + technical `+` grid texture when strict lockdown is engaged
-        if (rule.strictLockdown) {
+        // Top-right short-form scope pill badge (REELS, SHORTS, SPOTLIGHT, etc.)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.frostedPill)
+                .border(
+                    width = 0.75.dp,
+                    color = if (isDark) WarmAlabaster.copy(alpha = 0.10f) else colors.stone.copy(alpha = 0.24f),
+                    shape = RoundedCornerShape(999.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 5.dp)
+        ) {
+            Text(
+                text = scopeBadge,
+                style = AccessMonoStyles.TelemetrySmall,
+                color = colors.espresso
+            )
+        }
+
+        // Frosted-glass veil + technical `+` grid texture when strict lockdown or focus lock is engaged
+        if (isLocked) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                colors.canvas.copy(alpha = 0.30f),
-                                colors.warmBronze.copy(alpha = 0.35f)
+                                colors.canvas.copy(alpha = 0.24f),
+                                colors.warmBronze.copy(alpha = 0.30f)
                             )
                         )
                     )

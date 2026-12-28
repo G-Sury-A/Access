@@ -28,7 +28,7 @@ fun handleFirestoreError(
 
     val errorCode = (rootError as? FirebaseFirestoreException)?.code?.name
         ?: rootError.javaClass.simpleName
-    val isSignedIn = FirebaseAuth.getInstance().currentUser != null
+    val isSignedIn = runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
     val redactedPath = path?.replace(Regex("users/[^/]+"), "users/<redacted>")
 
     val errorInfoJson = JSONObject().apply {

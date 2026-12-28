@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,9 +89,10 @@ fun StrictPeriodSheetContent(
     ) -> Unit
 ) {
     val colors = AccessTokens.colors
+    val todayKey = remember { AccessRepository.dateKeyForOffset(0) }
 
     var selectedOption by remember { mutableStateOf(LockInQuickOption.THIS_WEEK) }
-    var startDateKey by remember { mutableStateOf(AccessRepository.dateKeyForOffset(0)) }
+    var startDateKey by remember { mutableStateOf(todayKey) }
     var endDateKey by remember { mutableStateOf(AccessRepository.dateKeyForOffset(6)) }
     var labelText by remember { mutableStateOf("Lock-In Week") }
     var writeToCalendar by remember { mutableStateOf(calendarPermissionGranted) }
@@ -333,12 +335,23 @@ fun StrictPeriodSheetContent(
         }
     }
 
-    // Native Material 3 DatePickerDialog
+    // Native Material 3 DatePickerDialog (today onward; end >= start)
     val field = activeDateField
     if (field != null) {
         val currentKey = if (field == ActiveDatePickerField.START) startDateKey else endDateKey
-        val initialUtcMillis = remember(currentKey) { dateKeyToUtcMillis(currentKey) }
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+        val minAllowedKey = if (field == ActiveDatePickerField.START) todayKey else maxOf(todayKey, startDateKey)
+        val minUtcMillis = remember(minAllowedKey) { dateKeyToUtcMillis(minAllowedKey) }
+        val initialUtcMillis = remember(currentKey, minUtcMillis) {
+            maxOf(dateKeyToUtcMillis(currentKey), minUtcMillis)
+        }
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialUtcMillis,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    return utcTimeMillis >= minUtcMillis
+                }
+            }
+        )
 
         DatePickerDialog(
             onDismissRequest = { activeDateField = null },
@@ -348,7 +361,7 @@ fun StrictPeriodSheetContent(
                     onClick = {
                         val pickedMillis = datePickerState.selectedDateMillis
                         if (pickedMillis != null) {
-                            val pickedKey = utcMillisToDateKey(pickedMillis)
+                            val pickedKey = maxOf(utcMillisToDateKey(pickedMillis), minAllowedKey)
                             if (field == ActiveDatePickerField.START) {
                                 startDateKey = pickedKey
                                 if (endDateKey < pickedKey) endDateKey = pickedKey

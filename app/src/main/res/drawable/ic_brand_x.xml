@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Official X pure black backdrop -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M0,0 L48,0 L48,48 L0,48 Z" />
+
+    <!-- Official X geometric double-stroke emblem -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M27.0,21.6 L38.4,8.5 L35.7,8.5 L25.8,19.9 L17.9,8.5 L8.8,8.5 L20.8,25.8 L8.8,39.5 L11.5,39.5 L22.0,27.5 L30.3,39.5 L39.4,39.5 L27.0,21.6 Z M23.3,25.8 L22.1,24.1 L12.5,10.5 L16.7,10.5 L24.4,21.5 L25.6,23.2 L35.7,37.6 L31.5,37.6 L23.3,25.8 Z" />
+</vector>

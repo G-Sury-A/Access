@@ -27,12 +27,17 @@ import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
+import android.graphics.Outline
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.domain.AccessRepository
+import com.example.ui.components.platformBrandDrawableRes
 import java.util.Locale
 
 /**
@@ -129,6 +134,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
         private val pulseAnimator: ValueAnimator?
     ) {
         private var dismissing = false
+        private var entranceAnimatorSet: AnimatorSet? = null
 
         fun playEntrance() {
             rootView.alpha = 0f
@@ -160,7 +166,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
                 interpolator = easeOut
             }
 
-            AnimatorSet().apply {
+            entranceAnimatorSet = AnimatorSet().apply {
                 playTogether(scrimIn, cardAlpha, cardScaleX, cardScaleY, cardLift)
                 start()
             }
@@ -170,6 +176,8 @@ internal class ShieldOverlayRenderer(private val context: Context) {
         fun playExit(animate: Boolean, onFinished: () -> Unit) {
             if (dismissing) return
             dismissing = true
+            entranceAnimatorSet?.cancel()
+            entranceAnimatorSet = null
             pulseAnimator?.cancel()
             if (!animate) {
                 onFinished()
@@ -233,6 +241,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
     }
 
     fun buildImpulseBorrowOverlay(
+        platformPackageName: String? = null,
         platformName: String,
         vaultBalance: Int,
         dialLockdownActive: Boolean,
@@ -243,6 +252,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
         val p = palette(isDark)
         val (root, card, pulse) = createBaseShell(
             p = p,
+            platformPackageName = platformPackageName,
             badgeText = if (dialLockdownActive) "FOCUS LOCKDOWN ACTIVE" else "2× VAULT INTEREST",
             rightTelemetry = "VAULT: ${vaultBalance}M",
             titleText = "$platformName Paused",
@@ -287,9 +297,10 @@ internal class ShieldOverlayRenderer(private val context: Context) {
                     isFocusable = true
                     attachTactilePressPhysics(this, pressedScale = 0.955f)
                     setOnClickListener {
-                        AccessHapticEngine.softError()
                         if (affordable) {
                             onBorrowMinutes(mins)
+                        } else {
+                            AccessHapticEngine.softError()
                         }
                     }
                 }
@@ -367,6 +378,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
     }
 
     fun buildStrictDayOverlay(
+        platformPackageName: String? = null,
         platformName: String,
         periodLabel: String,
         isDark: Boolean,
@@ -375,6 +387,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
         val p = palette(isDark)
         val (root, card, pulse) = createBaseShell(
             p = p,
+            platformPackageName = platformPackageName,
             badgeText = "STRICT LOCK-IN • ${periodLabel.uppercase(Locale.US)}",
             rightTelemetry = "+20M REWARD",
             titleText = "$platformName Locked",
@@ -395,20 +408,28 @@ internal class ShieldOverlayRenderer(private val context: Context) {
     }
 
     fun buildNeuralGuardOverlay(
+        platformPackageName: String? = null,
         platformName: String,
         riskPercent: Int,
         topDriver: String,
+        vaultTimeRunning: Boolean = false,
         isDark: Boolean,
         onReturnToCalm: () -> Unit,
         onDismissFalseAlarm: () -> Unit
     ): ActiveOverlayHandle {
         val p = palette(isDark)
+        val subtitle = if (vaultTimeRunning) {
+            "Neural Guard paused your active Vault session — your on-device model flagged a high-urge moment driven by $topDriver."
+        } else {
+            "Your on-device model flagged a high-urge moment driven by $topDriver."
+        }
         val (root, card, pulse) = createBaseShell(
             p = p,
-            badgeText = "NEURAL AUTO-GUARD",
+            platformPackageName = platformPackageName,
+            badgeText = "NEURAL AUTO-GUARD • TOP PRIORITY",
             rightTelemetry = "${riskPercent}% URGE RISK",
             titleText = "$platformName Paused",
-            subtitleText = "Your on-device model flagged a high-urge moment driven by $topDriver.",
+            subtitleText = subtitle,
             showDotMatrix = true,
             onBackPressed = onReturnToCalm
         )
@@ -450,6 +471,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
 
     private fun createBaseShell(
         p: OverlayPalette,
+        platformPackageName: String? = null,
         badgeText: String,
         rightTelemetry: String,
         titleText: String,
@@ -516,8 +538,10 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             ).apply { bottomMargin = dp(18) }
         )
 
-        // Minimalist Shield Crest with gentle breathing terracotta halo
-        val emblem = AccessShieldEmblemView(context, p)
+        // Official platform brand logo framed inside a breathing terracotta halo (or Access shield crest)
+        val hasBrandDrawable = !platformPackageName.isNullOrBlank() &&
+            ContextCompat.getDrawable(context, platformBrandDrawableRes(platformPackageName)) != null
+        val emblem = AccessShieldEmblemView(context, p, drawShieldCrest = !hasBrandDrawable)
         val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 2_400L
             repeatCount = ValueAnimator.INFINITE
@@ -528,11 +552,43 @@ internal class ShieldOverlayRenderer(private val context: Context) {
                 emblem.invalidate()
             }
         }
+        val emblemFrame = FrameLayout(context).apply {
+            addView(
+                emblem,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            if (!platformPackageName.isNullOrBlank()) {
+                val brandDrawable = ContextCompat.getDrawable(
+                    context,
+                    platformBrandDrawableRes(platformPackageName)
+                )
+                if (brandDrawable != null) {
+                    val iconRadius = dp(10).toFloat()
+                    val brandIcon = ImageView(context).apply {
+                        setImageDrawable(brandDrawable)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        outlineProvider = object : ViewOutlineProvider() {
+                            override fun getOutline(view: View, outline: Outline) {
+                                outline.setRoundRect(0, 0, view.width, view.height, iconRadius)
+                            }
+                        }
+                        clipToOutline = true
+                    }
+                    addView(
+                        brandIcon,
+                        FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER)
+                    )
+                }
+            }
+        }
         val emblemRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        emblemRow.addView(emblem, LinearLayout.LayoutParams(dp(48), dp(48)))
+        emblemRow.addView(emblemFrame, LinearLayout.LayoutParams(dp(50), dp(50)))
 
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -757,7 +813,8 @@ internal class ShieldOverlayRenderer(private val context: Context) {
      */
     private class AccessShieldEmblemView(
         context: Context,
-        private val palette: OverlayPalette
+        private val palette: OverlayPalette,
+        private val drawShieldCrest: Boolean = true
     ) : View(context) {
 
         var pulseProgress: Float = 0f
@@ -802,7 +859,9 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             // Inner warm circle
             canvas.drawCircle(cx, cy, maxR * 0.74f, innerCirclePaint)
 
-            // Minimal geometric shield crest
+            if (!drawShieldCrest) return
+
+            // Minimal geometric shield crest when no platform brand icon is shown
             val w = maxR * 0.44f
             val h = maxR * 0.50f
             shieldPath.reset()

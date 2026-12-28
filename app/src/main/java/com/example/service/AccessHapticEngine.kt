@@ -86,9 +86,13 @@ object AccessHapticEngine {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                     vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
                 }
-                else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     val amp = (55 + (pos * 75)).toInt().coerceIn(40, 140)
                     vib.vibrate(VibrationEffect.createOneShot(10L, amp))
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(10L)
                 }
             }
         }
@@ -117,8 +121,12 @@ object AccessHapticEngine {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                     vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
                 }
-                else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     vib.vibrate(VibrationEffect.createOneShot(10L, 65))
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(10L)
                 }
             }
         }
@@ -141,8 +149,12 @@ object AccessHapticEngine {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                     vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
                 }
-                else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     vib.vibrate(VibrationEffect.createOneShot(12L, 80))
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(12L)
                 }
             }
         }
@@ -176,8 +188,12 @@ object AccessHapticEngine {
                         )
                     )
                 }
-                else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     vib.vibrate(VibrationEffect.createOneShot(if (engaged) 18L else 12L, if (engaged) 130 else 80))
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(if (engaged) 18L else 12L)
                 }
             }
         }
@@ -208,7 +224,7 @@ object AccessHapticEngine {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                     vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
                 }
-                else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     vib.vibrate(
                         VibrationEffect.createWaveform(
                             longArrayOf(0L, 26L, 38L, 18L),
@@ -216,6 +232,10 @@ object AccessHapticEngine {
                             -1
                         )
                     )
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(longArrayOf(0L, 26L, 38L, 18L), -1)
                 }
             }
         }
@@ -239,7 +259,7 @@ object AccessHapticEngine {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                     vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK))
                 }
-                else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     vib.vibrate(
                         VibrationEffect.createWaveform(
                             longArrayOf(0L, 14L, 36L, 20L),
@@ -247,6 +267,10 @@ object AccessHapticEngine {
                             -1
                         )
                     )
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(longArrayOf(0L, 14L, 36L, 20L), -1)
                 }
             }
         }
@@ -271,7 +295,7 @@ object AccessHapticEngine {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                     vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK))
                 }
-                else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     vib.vibrate(
                         VibrationEffect.createWaveform(
                             longArrayOf(0L, 12L, 32L, 16L, 38L, 24L),
@@ -279,6 +303,10 @@ object AccessHapticEngine {
                             -1
                         )
                     )
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(longArrayOf(0L, 12L, 32L, 16L, 38L, 24L), -1)
                 }
             }
         }
@@ -302,7 +330,7 @@ object AccessHapticEngine {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                     vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK))
                 }
-                else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     vib.vibrate(
                         VibrationEffect.createWaveform(
                             longArrayOf(0L, 16L, 48L, 16L),
@@ -310,6 +338,10 @@ object AccessHapticEngine {
                             -1
                         )
                     )
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(longArrayOf(0L, 16L, 48L, 16L), -1)
                 }
             }
         }

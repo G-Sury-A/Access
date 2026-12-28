@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TimePickerDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,6 +58,7 @@ import com.example.ui.components.AccessPrimaryPillButton
 import com.example.ui.components.AccessSegmentedControl
 import com.example.ui.components.AccessSelectChip
 import com.example.ui.components.AccessStickySheetShell
+import com.example.ui.components.PlatformBrandIcon
 import com.example.ui.components.AccessSwitch
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AccessMonoStyles
@@ -282,6 +284,13 @@ fun CalendarScheduleSheetContent(
                     AccessSelectChip(
                         label = item.displayName,
                         selected = idx == selectedTargetIndex,
+                        leadingContent = {
+                            PlatformBrandIcon(
+                                packageName = item.packageName,
+                                size = 20.dp,
+                                cornerRadius = 6.dp
+                            )
+                        },
                         onClick = {
                             onClearError()
                             selectedTargetIndex = idx
@@ -545,7 +554,9 @@ fun CalendarScheduleSheetContent(
                         val interactionSource = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
+                                .weight(1f)
                                 .heightIn(min = 48.dp)
+                                .minimumInteractiveComponentSize()
                                 .tactilePressScale(interactionSource, pressedScale = 0.90f)
                                 .clip(CircleShape)
                                 .clickable(
@@ -561,7 +572,7 @@ fun CalendarScheduleSheetContent(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(42.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
                                     .background(if (selected) colors.matteBlack else colors.softSurface),
                                 contentAlignment = Alignment.Center
@@ -886,7 +897,7 @@ private fun TimeStepperCard(
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
@@ -926,7 +937,7 @@ private fun TimeStepperCard(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
@@ -935,7 +946,7 @@ private fun TimeStepperCard(
                     shape = CircleShape,
                     color = colors.card,
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(48.dp)
                         .tactilePressScale(minusInteraction, pressedScale = 0.90f)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -958,7 +969,7 @@ private fun TimeStepperCard(
                     shape = CircleShape,
                     color = colors.card,
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(48.dp)
                         .tactilePressScale(plusInteraction, pressedScale = 0.90f)
                 ) {
                     Box(contentAlignment = Alignment.Center) {

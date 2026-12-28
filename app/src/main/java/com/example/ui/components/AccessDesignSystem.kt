@@ -476,6 +476,7 @@ fun AccessSelectChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
     useAccentWhenSelected: Boolean = false,
     testTag: String? = null
 ) {
@@ -516,7 +517,10 @@ fun AccessSelectChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            if (icon != null) {
+            if (leadingContent != null) {
+                leadingContent()
+                Spacer(modifier = Modifier.width(8.dp))
+            } else if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,

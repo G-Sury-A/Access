@@ -167,14 +167,17 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
 
             for (rule in rules) {
                 val docId = sanitizeDocId(rule.packageName)
+                val safePkg = rule.packageName.ifBlank { "app.rule" }.take(120)
+                val safeDisplayName = rule.displayName.ifBlank { safePkg }.take(60)
+                val safeCategory = if (rule.category == "SHORT_FORM" || rule.category == "FEEDS") rule.category else "SHORT_FORM"
                 val ruleRef = userRef.collection("appRules").document(docId)
                 currentPath = ruleRef.path
                 if (docId in existingRuleIds) {
                     batch.update(
                         ruleRef,
                         mapOf(
-                            "displayName" to rule.displayName.take(60),
-                            "category" to rule.category,
+                            "displayName" to safeDisplayName,
+                            "category" to safeCategory,
                             "shieldEnabled" to rule.shieldEnabled,
                             "strictLockdown" to rule.strictLockdown,
                             "dailyCapMinutes" to rule.dailyCapMinutes.coerceIn(0, 480),
@@ -187,9 +190,9 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                         ruleRef,
                         mapOf(
                             "userId" to uid,
-                            "packageName" to rule.packageName.take(120),
-                            "displayName" to rule.displayName.take(60),
-                            "category" to rule.category,
+                            "packageName" to safePkg,
+                            "displayName" to safeDisplayName,
+                            "category" to safeCategory,
                             "shieldEnabled" to rule.shieldEnabled,
                             "strictLockdown" to rule.strictLockdown,
                             "dailyCapMinutes" to rule.dailyCapMinutes.coerceIn(0, 480),
@@ -203,8 +206,14 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 flushIfNeeded()
             }
 
-            for (schedule in schedules.take(25)) {
+            val allowedScheduleStatuses = setOf("UPCOMING", "ACTIVE", "COMPLETED", "ENDED_EARLY")
+            for (schedule in schedules.sortedByDescending { it.startEpochMs }.take(25)) {
                 val docId = sanitizeDocId(schedule.id)
+                val safeStatus = if (schedule.status in allowedScheduleStatuses) schedule.status else "UPCOMING"
+                val safeSource = if (schedule.source == "DAILY_ALLOWANCE" || schedule.source == "TIME_VAULT") schedule.source else "DAILY_ALLOWANCE"
+                val safeCategory = if (schedule.category == "SHORT_FORM" || schedule.category == "FEEDS") schedule.category else "SHORT_FORM"
+                val safePkg = schedule.targetPackage.ifBlank { "app.window" }.take(120)
+                val safeName = schedule.targetName.ifBlank { "Scroll Window" }.take(60)
                 val schedRef = userRef.collection("schedules").document(docId)
                 currentPath = schedRef.path
                 val existingStatus = existingScheduleStatuses[docId]
@@ -213,7 +222,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                         batch.update(
                             schedRef,
                             mapOf(
-                                "status" to schedule.status,
+                                "status" to safeStatus,
                                 "bankedMinutes" to schedule.bankedMinutes.coerceIn(0, 480),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -225,13 +234,13 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                         schedRef,
                         mapOf(
                             "userId" to uid,
-                            "targetPackage" to schedule.targetPackage.take(120),
-                            "targetName" to schedule.targetName.take(60),
-                            "category" to schedule.category,
+                            "targetPackage" to safePkg,
+                            "targetName" to safeName,
+                            "category" to safeCategory,
                             "startEpochMs" to schedule.startEpochMs.coerceAtLeast(0L),
                             "durationMinutes" to schedule.durationMinutes.coerceIn(1, 480),
-                            "source" to schedule.source,
-                            "status" to schedule.status,
+                            "source" to safeSource,
+                            "status" to safeStatus,
                             "bankedMinutes" to schedule.bankedMinutes.coerceIn(0, 480),
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -242,7 +251,8 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 flushIfNeeded()
             }
 
-            for (record in dailyRecords.take(14)) {
+            val dateKeyRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+            for (record in dailyRecords.filter { dateKeyRegex.matches(it.dateKey) }.sortedByDescending { it.dateKey }.take(14)) {
                 val dayRef = userRef.collection("dailyRecords").document(record.dateKey)
                 currentPath = dayRef.path
                 if (record.dateKey in existingDailyIds) {
@@ -283,7 +293,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 flushIfNeeded()
             }
 
-            for (entry in vaultEntries.take(30)) {
+            for (entry in vaultEntries.sortedByDescending { it.eventEpochMs }.take(30)) {
                 val docId = sanitizeDocId(entry.id)
                 if (docId in existingVaultIds) continue
                 val safeEntryType = if (entry.entryType in allowedVaultEntryTypes) {
@@ -308,7 +318,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 flushIfNeeded()
             }
 
-            for (ev in neuralEvents.takeLast(300)) {
+            for (ev in neuralEvents.sortedBy { it.timestampMs }.takeLast(300)) {
                 val docId = sanitizeDocId(ev.id)
                 if (docId in existingNeuralIds) continue
                 val evRef = userRef.collection("neuralEvents").document(docId)
@@ -371,7 +381,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 }
             }
 
-            for (ev in events.takeLast(300)) {
+            for (ev in events.sortedBy { it.timestampMs }.takeLast(300)) {
                 val docId = sanitizeDocId(ev.id)
                 if (docId in existingIds) continue
                 val evRef = userRef.collection("neuralEvents").document(docId)

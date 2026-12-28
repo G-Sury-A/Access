@@ -40,6 +40,8 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -221,25 +223,13 @@ data class AccessUiState(
     val activeWindowNow: ScrollScheduleEntity?
         get() {
             if (isFocusLockdownActive || isStrictDayToday) return null
-            val now = nowClockMs
-            val todayKey = AccessRepository.dateKeyForOffset(0)
-            val cal = Calendar.getInstance().apply { timeInMillis = now }
-            val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-            return schedules.firstOrNull { sched ->
-                if (sched.daysOfWeekMask != 0) {
-                    val todayInMask = CalendarScheduleBridge.isTodayIncludedInMask(sched.daysOfWeekMask, now)
-                    val notSettled = sched.lastSettledDateKey != todayKey
-                    val insideClock = nowMin in sched.startMinuteOfDay until sched.endMinuteOfDay
-                    val usedSec = if (sched.lastActiveDateKey == todayKey) sched.usedShortFormSeconds else 0
-                    todayInMask && notSettled && insideClock && usedSec < sched.durationMinutes * 60
-                } else {
-                    val endMs = sched.startEpochMs + sched.durationMinutes * 60_000L
-                    val insideSpan = now in sched.startEpochMs..endMs
-                    val openStatus = sched.status == ScheduleStatus.ACTIVE.name ||
-                        sched.status == ScheduleStatus.UPCOMING.name
-                    insideSpan && openStatus && sched.usedShortFormSeconds < sched.durationMinutes * 60
-                }
-            }
+            val todayKey = AccessRepository.dateKeyForEpoch(nowClockMs)
+            return AccessRepository.selectPrioritizedActiveWindow(
+                schedules = schedules,
+                normalizedPkg = null,
+                nowMs = nowClockMs,
+                todayKey = todayKey
+            )
         }
 
     val todayBankedFromSchedulesMinutes: Int
@@ -251,25 +241,6 @@ data class AccessUiState(
                         it.lastSettledDateKey == todayKey
                 }
                 .sumOf { it.bankedMinutes }
-        }
-
-    val hasUnsettledStartedScheduleToday: Boolean
-        get() {
-            if (isStrictDayToday) return false
-            val todayKey = AccessRepository.dateKeyForOffset(0)
-            val nowCal = Calendar.getInstance().apply { timeInMillis = nowClockMs }
-            val nowMin = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
-            return schedules.any { sched ->
-                if (sched.source != ScheduleSource.DAILY_ALLOWANCE.name) return@any false
-                if (!AccessRepository.isScheduleApplicableToDate(sched, todayKey)) return@any false
-                if (sched.daysOfWeekMask != 0) {
-                    sched.lastSettledDateKey != todayKey && nowMin >= sched.startMinuteOfDay
-                } else {
-                    sched.status != ScheduleStatus.COMPLETED.name &&
-                        sched.status != ScheduleStatus.ENDED_EARLY.name &&
-                        nowClockMs >= sched.startEpochMs
-                }
-            }
         }
 
     val todayPendingScheduleBankableMinutes: Int
@@ -609,20 +580,22 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = AccessUiState(dateStrip = buildFiveDayStrip())
     )
 
+    private val safeIoHandler = CoroutineExceptionHandler { _, _ -> }
+
     init {
         AccessHapticEngine.init(application.applicationContext)
         Firebase.auth.addAuthStateListener(authListener)
-        viewModelScope.launch {
+        viewModelScope.launch(safeIoHandler) {
             repository.ensureInitialized()
             neuralRepository.ensureNetworkLoaded()
             runNeuralBootstrapIfNeeded()
             neuralRepository.syncNeuralTrainingDataToCloud()
-            refreshNeuralAnalytics()
-            refreshSystemPermissions(getApplication())
+            refreshSystemPermissions(getApplication(), runHousekeeping = false)
         }
-        viewModelScope.launch {
+        viewModelScope.launch(safeIoHandler) {
             var lastExpiryCheckMs = 0L
             var lastNeuralMaintenanceMs = 0L
+            var lastObservedDateKey = AccessRepository.dateKeyForOffset(0)
             while (isActive) {
                 if (!isAppInForeground.value) {
                     isAppInForeground.first { it }
@@ -658,26 +631,20 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                val todayKeyNow = AccessRepository.dateKeyForOffset(0)
-                val nowCal = Calendar.getInstance().apply { timeInMillis = now }
-                val nowMinOfDay = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
-                val hasExpiredUnsettledWindow = snapshot.schedules.any { sched ->
-                    if (sched.daysOfWeekMask != 0) {
-                        CalendarScheduleBridge.isTodayIncludedInMask(sched.daysOfWeekMask, now) &&
-                            sched.lastSettledDateKey != todayKeyNow &&
-                            nowMinOfDay >= sched.endMinuteOfDay
-                    } else {
-                        sched.status != ScheduleStatus.COMPLETED.name &&
-                            sched.status != ScheduleStatus.ENDED_EARLY.name &&
-                            now >= sched.startEpochMs + sched.durationMinutes * 60_000L
-                    }
+                val todayKeyNow = AccessRepository.dateKeyForEpoch(now)
+                val crossedMidnight = todayKeyNow != lastObservedDateKey
+                val hasSettledVaultToAutoDelete = snapshot.schedules.any { sched ->
+                    AccessRepository.shouldAutoDeleteSettledVaultSchedule(sched, now, todayKeyNow)
                 }
-                if (hasExpiredUnsettledWindow) {
-                    val refunded = repository.settleExpiredWindows()
-                    if (refunded > 0) {
+                if (crossedMidnight || hasSettledVaultToAutoDelete) {
+                    lastObservedDateKey = todayKeyNow
+                    val bankedAfterMidnight = repository.settleExpiredWindows(now)
+                    if (bankedAfterMidnight > 0) {
                         AccessSoundEngine.playVaultDeposit()
                         WidgetSyncCoordinator.refreshAllWidgets(getApplication())
-                        feedbackMessage.value = "Scroll window finished • +${refunded}m unused saved (7d)"
+                        feedbackMessage.value = "After 12 AM Vault update • +${bankedAfterMidnight}m unused saved (7d)"
+                    } else if (crossedMidnight) {
+                        WidgetSyncCoordinator.refreshAllWidgets(getApplication())
                     }
                 }
 
@@ -737,46 +704,60 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
     }
 
-    fun refreshSystemPermissions(context: Context) {
+    fun refreshSystemPermissions(context: Context, runHousekeeping: Boolean = true) {
         accessibilityEnabled.value = UsageStatsTracker.isAccessibilityServiceEnabled(context)
         usageAccessEnabled.value = UsageStatsTracker.hasUsageStatsPermission(context)
         calendarPermissionGranted.value = CalendarScheduleBridge.hasCalendarPermissions(context)
         nowClockMs.value = System.currentTimeMillis()
-        viewModelScope.launch {
-            val expired = repository.purgeExpiredVaultLots()
-            val newlyBanked = repository.settleExpiredWindows()
-            val strictBonus = repository.evaluateStrictDayRewards()
-            val completion = repository.checkAndCompleteExpiredFocusLockdown()
-            when {
-                completion.completed -> {
-                    AccessSoundEngine.playAchievementClaim()
-                    val bonusText = if (completion.vaultBonusMinutes > 0) " +${completion.vaultBonusMinutes}m permanent Vault" else ""
-                    feedbackMessage.value = "Focus Lockdown finished! +${completion.pointsEarned} pts$bonusText"
+        viewModelScope.launch(safeIoHandler) {
+            if (runHousekeeping) {
+                val expired = repository.purgeExpiredVaultLots()
+                val newlyBanked = repository.settleExpiredWindows()
+                val strictBonus = repository.evaluateStrictDayRewards()
+                val completion = repository.checkAndCompleteExpiredFocusLockdown()
+                when {
+                    completion.completed -> {
+                        AccessSoundEngine.playAchievementClaim()
+                        val bonusText = if (completion.vaultBonusMinutes > 0) " +${completion.vaultBonusMinutes}m permanent Vault" else ""
+                        feedbackMessage.value = "Focus Lockdown finished! +${completion.pointsEarned} pts$bonusText"
+                    }
+                    strictBonus > 0 -> {
+                        AccessSoundEngine.playAchievementClaim()
+                        feedbackMessage.value = "Strict Lock-In Day credited +${strictBonus}m permanent Vault!"
+                    }
+                    newlyBanked > 0 -> {
+                        AccessSoundEngine.playVaultDeposit()
+                        feedbackMessage.value = "+${newlyBanked}m unused Reels/Shorts banked (7d life)"
+                    }
+                    expired > 0 -> {
+                        feedbackMessage.value = "${expired}m of saved Vault time expired after 7 days"
+                    }
                 }
-                strictBonus > 0 -> {
-                    AccessSoundEngine.playAchievementClaim()
-                    feedbackMessage.value = "Strict Lock-In Day credited +${strictBonus}m permanent Vault!"
-                }
-                newlyBanked > 0 -> {
-                    AccessSoundEngine.playVaultDeposit()
-                    feedbackMessage.value = "+${newlyBanked}m unused Reels/Shorts banked (7d life)"
-                }
-                expired > 0 -> {
-                    feedbackMessage.value = "${expired}m of saved Vault time expired after 7 days"
+                if (completion.completed) {
+                    neuralRepository.recordCalmMilestone(
+                        label = "Focus Lockdown (${completion.durationMinutes}m)",
+                        durationSeconds = completion.durationMinutes * 60,
+                        strictModeActive = true
+                    )
                 }
             }
             if (CalendarScheduleBridge.hasReadCalendarPermission(context)) {
-                repository.syncFromDeviceCalendar()
+                try {
+                    repository.syncFromDeviceCalendar()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
             }
-            repository.syncRealDeviceUsage()
-            if (completion.completed) {
-                neuralRepository.recordCalmMilestone(
-                    label = "Focus Lockdown (${completion.durationMinutes}m)",
-                    durationSeconds = completion.durationMinutes * 60,
-                    strictModeActive = true
-                )
+            try {
+                repository.syncRealDeviceUsage(runHousekeeping = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
             }
-            runNeuralBootstrapIfNeeded()
+            if (runHousekeeping) {
+                runNeuralBootstrapIfNeeded()
+            }
             val strictNow = uiState.value.userState.strictModeEnabled || uiState.value.isStrictDayToday
             neuralRepository.maybeRecordCleanActiveHour(strictNow)
             neuralRepository.runPeriodicMaintenanceIfDue()
@@ -835,17 +816,14 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun updateDailyLimitMinutes(minutes: Int) {
-        AccessSoundEngine.playDialTick(0.55f)
-        AccessHapticEngine.tapLight()
-        viewModelScope.launch {
-            repository.updateDailyLimitMinutes(minutes)
-            feedbackMessage.value = "Daily allowance set to ${formatDurationCompact(minutes)}"
-        }
-    }
-
     fun toggleGlobalStrictMode() {
-        val nextLocked = !uiState.value.userState.strictModeEnabled
+        val current = uiState.value
+        if (current.appRules.none { it.shieldEnabled }) {
+            AccessHapticEngine.softError()
+            feedbackMessage.value = "Enable at least 1 app on Shield before activating Strict Mode"
+            return
+        }
+        val nextLocked = !current.userState.strictModeEnabled
         AccessSoundEngine.playShieldSnap(locked = nextLocked)
         AccessHapticEngine.toggleSnap(engaged = nextLocked)
         viewModelScope.launch {
@@ -909,16 +887,6 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun testShieldInterception(packageName: String, displayName: String) {
-        AccessSoundEngine.playShieldSnap(locked = true)
-        AccessHapticEngine.toggleSnap(engaged = true)
-        viewModelScope.launch {
-            repository.recordShieldInterception(packageName)
-            WidgetSyncCoordinator.refreshAllWidgets(getApplication())
-            feedbackMessage.value = "Shield paused $displayName • +4m reclaimed • +10 pts"
-        }
-    }
-
     fun borrowImpulseMinutes(
         targetPackage: String,
         targetName: String,
@@ -929,7 +897,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             val res = repository.borrowImpulseMinutes(targetPackage, targetName, grantedMinutes)
             res.onSuccess {
                 AccessSoundEngine.playVaultDeposit()
-                AccessHapticEngine.softError()
+                AccessHapticEngine.vaultDeposit()
                 nowClockMs.value = System.currentTimeMillis()
                 neuralRepository.recordBackgroundVisit(
                     packageName = targetPackage,
@@ -1082,22 +1050,22 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun endWindowEarlyAndBank(scheduleId: String) {
+        val target = uiState.value.schedules.firstOrNull { it.id == scheduleId }
+        val isVault = target?.source == ScheduleSource.TIME_VAULT.name
         viewModelScope.launch {
             val saved = repository.endWindowEarlyAndBank(scheduleId)
             if (saved > 0) {
                 AccessSoundEngine.playVaultDeposit()
                 AccessHapticEngine.vaultDeposit()
-                neuralRepository.recordCalmMilestone(
-                    label = "Banked Unused Window",
-                    durationSeconds = saved * 60,
-                    strictModeActive = uiState.value.userState.strictModeEnabled
-                )
                 refreshNeuralAnalytics()
-                feedbackMessage.value = "+${saved}m unused Reels/Shorts banked (7d life)"
-            } else {
+                feedbackMessage.value = "Vault pass ended & removed • +${saved}m refunded (7d)"
+            } else if (isVault) {
                 AccessSoundEngine.playShieldSnap(locked = false)
                 AccessHapticEngine.tapLight()
-                feedbackMessage.value = "Scroll window settled"
+                feedbackMessage.value = "Vault pass ended & removed"
+            } else {
+                AccessHapticEngine.tapLight()
+                feedbackMessage.value = "Unused daily time auto-updates your Vault after 12:00 AM"
             }
             WidgetSyncCoordinator.refreshAllWidgets(getApplication())
         }
@@ -1116,21 +1084,6 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
                 feedbackMessage.value = "Schedule removed"
             }
             WidgetSyncCoordinator.refreshAllWidgets(getApplication())
-        }
-    }
-
-    fun bankTodaysUnusedAllowance() {
-        viewModelScope.launch {
-            val result = repository.bankTodaysUnusedAllowance()
-            result.onSuccess { saved ->
-                AccessSoundEngine.playVaultDeposit()
-                AccessHapticEngine.vaultDeposit()
-                WidgetSyncCoordinator.refreshAllWidgets(getApplication())
-                feedbackMessage.value = "+${saved}m banked to Time Vault (7d life) • Streak extended"
-            }.onFailure { err ->
-                AccessHapticEngine.softError()
-                feedbackMessage.value = err.message ?: "Unable to bank allowance right now"
-            }
         }
     }
 

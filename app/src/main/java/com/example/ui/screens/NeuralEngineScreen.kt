@@ -106,7 +106,6 @@ private enum class NeuralSectionTab(val label: String) {
 @Composable
 fun NeuralEngineScreen(
     neuralState: NeuralUiState,
-    strictModeActive: Boolean,
     usageAccessEnabled: Boolean,
     onQuickCheckIn: (
         targetPackage: String,
@@ -314,7 +313,7 @@ fun NeuralEngineScreen(
                         Text(
                             text = neuralState.interventionMode,
                             style = AccessMonoStyles.TelemetrySmall,
-                            color = if (strictModeActive && !neuralState.autoGuardPausedByUser) {
+                            color = if (!neuralState.autoGuardPausedByUser) {
                                 colors.terracotta
                             } else {
                                 colors.taupe
@@ -363,7 +362,6 @@ fun NeuralEngineScreen(
                     item {
                         UnifiedGuardContextCard(
                             neuralState = neuralState,
-                            strictModeActive = strictModeActive,
                             stageColor = stageColor,
                             onOpenSettings = onOpenSettings
                         )
@@ -740,7 +738,6 @@ private fun HourlyRiskCurveCard(
 @Composable
 private fun UnifiedGuardContextCard(
     neuralState: NeuralUiState,
-    strictModeActive: Boolean,
     stageColor: Color,
     onOpenSettings: () -> Unit
 ) {
@@ -794,8 +791,7 @@ private fun UnifiedGuardContextCard(
                         text = when {
                             neuralState.autoGuardPausedByUser -> "Hourly consolidation continues quietly"
                             neuralState.isCalibratingBaseline -> "Day ${neuralState.activeDaysObserved.coerceAtLeast(0)} of 2 • Baselines update at hour rollover"
-                            neuralState.isReady && strictModeActive -> "Pauses high-risk Reels & Shorts in peak hours"
-                            neuralState.isReady -> "Surfaces calm nudges when current hour climbs"
+                            neuralState.isReady -> "Top priority • Always pauses high-urge Reels & Shorts, even during Vault time"
                             else -> "Quarantines one-off spikes until 3 separate days"
                         },
                         style = MaterialTheme.typography.bodyMedium,

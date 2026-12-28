@@ -39,6 +39,7 @@ import com.example.service.AccessSoundEngine
 import com.example.ui.components.AccessPrimaryPillButton
 import com.example.ui.components.AccessSelectChip
 import com.example.ui.components.AccessStickySheetShell
+import com.example.ui.components.PlatformBrandIcon
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
@@ -195,6 +196,13 @@ fun QuickCheckInSheet(
                             AccessSelectChip(
                                 label = p.displayName,
                                 selected = selectedPlatform == p,
+                                leadingContent = {
+                                    PlatformBrandIcon(
+                                        packageName = p.packageName,
+                                        size = 20.dp,
+                                        cornerRadius = 6.dp
+                                    )
+                                },
                                 onClick = { selectedPlatform = p }
                             )
                         }

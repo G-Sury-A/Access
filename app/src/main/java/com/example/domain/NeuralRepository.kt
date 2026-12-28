@@ -27,6 +27,7 @@ import com.example.neural.WeightedSample
 import com.example.service.UsageStatsTracker
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,7 +48,8 @@ class NeuralRepository(
     private val neuralDao = database.neuralDao()
     private val accessDao = database.accessDao()
     private val preferences = AccessPreferences(appContext)
-    private val cloudSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cloudSyncHandler = CoroutineExceptionHandler { _, _ -> }
+    private val cloudSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + cloudSyncHandler)
     private val cloudUploadMutex = Mutex()
     private val engine = PatternHourlyEngine()
     private val encoder = FeatureEncoder()
@@ -87,8 +89,8 @@ class NeuralRepository(
             snapshot.weightsJson.isNotBlank() &&
             engine.deserializeState(snapshot.weightsJson)
 
-        if (loadedV2) {
-            val beforeJson = snapshot!!.weightsJson
+        if (snapshot != null && loadedV2) {
+            val beforeJson = snapshot.weightsJson
             engine.advanceToTime(now)
             val afterJson = engine.serializeState()
             if (afterJson != beforeJson) {

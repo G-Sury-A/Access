@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Official Reddit ember orange-red backdrop -->
+    <path
+        android:fillColor="#FFFF4500"
+        android:pathData="M0,0 L48,0 L48,48 L0,48 Z" />
+
+    <!-- Snoo antenna stem -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24.0,19.4 L26.4,11.6 L32.2,12.9"
+        android:strokeWidth="2.1"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Snoo antenna tip bobble -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34.2,10.6 A2.7,2.7 0 1,1 34.19,10.6 Z" />
+
+    <!-- Left and right ears -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.6,22.2 A3.6,3.6 0 1,1 11.59,22.2 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M36.4,22.2 A3.6,3.6 0 1,1 36.39,22.2 Z" />
+
+    <!-- Iconic white oval Snoo head -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M24.0,18.2 C31.8,18.2 38.0,22.7 38.0,28.3 C38.0,33.9 31.8,38.4 24.0,38.4 C16.2,38.4 10.0,33.9 10.0,28.3 C10.0,22.7 16.2,18.2 24.0,18.2 Z" />
+
+    <!-- Left and right Reddit orange eyes -->
+    <path
+        android:fillColor="#FFFF4500"
+        android:pathData="M18.8,24.4 A2.5,2.5 0 1,1 18.79,24.4 Z" />
+    <path
+        android:fillColor="#FFFF4500"
+        android:pathData="M29.2,24.4 A2.5,2.5 0 1,1 29.19,24.4 Z" />
+
+    <!-- Friendly Snoo smile -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M18.2,32.2 C20.1,34.1 27.9,34.1 29.8,32.2"
+        android:strokeWidth="2.1"
+        android:strokeColor="#FFFF4500"
+        android:strokeLineCap="round" />
+</vector>

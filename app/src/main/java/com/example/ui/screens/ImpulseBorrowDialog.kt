@@ -56,6 +56,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.domain.AccessRepository
 import com.example.service.AccessHapticEngine
 import com.example.ui.components.AccessPrimaryPillButton
+import com.example.ui.components.PlatformBrandIcon
 import com.example.ui.components.PlusDotMatrixOverlay
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AccessMonoStyles
@@ -63,11 +64,12 @@ import com.example.ui.theme.AccessTokens
 
 /**
  * Tactile in-app Impulse Borrow Pop-up Dialog — exact visual twin of the live ShieldOverlayRenderer.
- * Features smooth entrance lift, breathing terracotta shield crest, subtle ambient glow,
+ * Features smooth entrance lift, breathing terracotta halo around the platform's official brand logo,
  * 2× Vault borrow tiles, and mechanical haptic feedback.
  */
 @Composable
 fun ImpulseBorrowPopupDialog(
+    platformPackageName: String = "",
     platformName: String,
     vaultBalanceMinutes: Int,
     isStrictDayToday: Boolean,
@@ -203,42 +205,57 @@ fun ImpulseBorrowPopupDialog(
                     ) {
                         val terracotta = colors.terracotta
                         val softSurface = colors.softSurface
-                        Canvas(modifier = Modifier.size(48.dp)) {
-                            val cx = size.width / 2f
-                            val cy = size.height / 2f
-                            val maxR = minOf(cx, cy)
+                        Box(
+                            modifier = Modifier.size(50.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Canvas(modifier = Modifier.size(50.dp)) {
+                                val cx = size.width / 2f
+                                val cy = size.height / 2f
+                                val maxR = minOf(cx, cy)
 
-                            drawCircle(
-                                color = terracotta.copy(alpha = 0.10f + pulse * 0.12f),
-                                radius = maxR * (0.86f + pulse * 0.14f),
-                                center = Offset(cx, cy)
-                            )
-                            drawCircle(
-                                color = softSurface,
-                                radius = maxR * 0.74f,
-                                center = Offset(cx, cy)
-                            )
-                            val w = maxR * 0.44f
-                            val h = maxR * 0.50f
-                            val shieldPath = Path().apply {
-                                moveTo(cx, cy - h)
-                                lineTo(cx + w, cy - h * 0.56f)
-                                lineTo(cx + w * 0.92f, cy + h * 0.14f)
-                                quadraticTo(cx + w * 0.75f, cy + h * 0.72f, cx, cy + h)
-                                quadraticTo(cx - w * 0.75f, cy + h * 0.72f, cx - w * 0.92f, cy + h * 0.14f)
-                                lineTo(cx - w, cy - h * 0.56f)
-                                close()
-                            }
-                            drawPath(shieldPath, color = terracotta.copy(alpha = 0.16f))
-                            drawPath(
-                                path = shieldPath,
-                                color = terracotta,
-                                style = Stroke(
-                                    width = 2.1.dp.toPx(),
-                                    join = StrokeJoin.Round,
-                                    cap = StrokeCap.Round
+                                drawCircle(
+                                    color = terracotta.copy(alpha = 0.10f + pulse * 0.12f),
+                                    radius = maxR * (0.86f + pulse * 0.14f),
+                                    center = Offset(cx, cy)
                                 )
-                            )
+                                drawCircle(
+                                    color = softSurface,
+                                    radius = maxR * 0.74f,
+                                    center = Offset(cx, cy)
+                                )
+                                if (platformPackageName.isBlank()) {
+                                    val w = maxR * 0.44f
+                                    val h = maxR * 0.50f
+                                    val shieldPath = Path().apply {
+                                        moveTo(cx, cy - h)
+                                        lineTo(cx + w, cy - h * 0.56f)
+                                        lineTo(cx + w * 0.92f, cy + h * 0.14f)
+                                        quadraticTo(cx + w * 0.75f, cy + h * 0.72f, cx, cy + h)
+                                        quadraticTo(cx - w * 0.75f, cy + h * 0.72f, cx - w * 0.92f, cy + h * 0.14f)
+                                        lineTo(cx - w, cy - h * 0.56f)
+                                        close()
+                                    }
+                                    drawPath(shieldPath, color = terracotta.copy(alpha = 0.16f))
+                                    drawPath(
+                                        path = shieldPath,
+                                        color = terracotta,
+                                        style = Stroke(
+                                            width = 2.1.dp.toPx(),
+                                            join = StrokeJoin.Round,
+                                            cap = StrokeCap.Round
+                                        )
+                                    )
+                                }
+                            }
+                            if (platformPackageName.isNotBlank()) {
+                                PlatformBrandIcon(
+                                    packageName = platformPackageName,
+                                    contentDescription = "$platformName logo",
+                                    size = 34.dp,
+                                    cornerRadius = 10.dp
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.width(14.dp))
@@ -287,9 +304,10 @@ fun ImpulseBorrowPopupDialog(
                                         val tileInteraction = remember { MutableInteractionSource() }
                                         Surface(
                                             onClick = {
-                                                AccessHapticEngine.softError()
                                                 if (affordable) {
                                                     onBorrowMinutes(mins)
+                                                } else {
+                                                    AccessHapticEngine.softError()
                                                 }
                                             },
                                             interactionSource = tileInteraction,

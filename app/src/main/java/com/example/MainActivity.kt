@@ -146,7 +146,7 @@ fun AccessRootApp(
 
     var currentDestination by rememberSaveable { mutableStateOf(AccessDestination.TODAY) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showSyncSheet by remember { mutableStateOf(false) }
+    var showSyncSheet by rememberSaveable { mutableStateOf(false) }
 
     // Honor home-screen widget deep links (Today / Shield / Neural / Vault)
     LaunchedEffect(pendingWidgetTab) {
@@ -251,7 +251,6 @@ fun AccessRootApp(
                         onTogglePlatformLockdown = viewModel::togglePlatformStrictLockdown,
                         onStartFocusLockdown = viewModel::startFocusLockdownFromDial,
                         onCancelFocusLockdown = viewModel::cancelFocusLockdownEarly,
-                        onTestInterception = viewModel::testShieldInterception,
                         onBorrowImpulse = viewModel::borrowImpulseMinutes,
                         onOpenSettings = { showSettings = true }
                     )
@@ -266,7 +265,6 @@ fun AccessRootApp(
                         onStartVaultWindowNow = viewModel::startVaultWindowNow,
                         onEndWindowEarly = viewModel::endWindowEarlyAndBank,
                         onDeleteSchedule = viewModel::deleteSchedule,
-                        onBankTodaysUnused = viewModel::bankTodaysUnusedAllowance,
                         onCreateStrictPeriod = viewModel::createStrictPeriod,
                         onDeleteStrictPeriod = viewModel::deleteStrictPeriod,
                         onOpenSettings = { showSettings = true }
@@ -274,7 +272,6 @@ fun AccessRootApp(
 
                     AccessDestination.NEURAL -> NeuralEngineScreen(
                         neuralState = state.neuralState,
-                        strictModeActive = state.userState.strictModeEnabled || state.isStrictDayToday,
                         usageAccessEnabled = state.usageAccessEnabled,
                         onQuickCheckIn = viewModel::logQuickCheckIn,
                         onDeleteEvent = viewModel::deleteNeuralEvent,

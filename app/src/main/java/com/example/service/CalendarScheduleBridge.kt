@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.provider.CalendarContract
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.BuildConfig
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -182,7 +183,9 @@ object CalendarScheduleBridge {
             val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
             uri?.lastPathSegment?.toLongOrNull() ?: -1L
         } catch (e: Exception) {
-            Log.w("CalendarBridge", "Failed to insert Calendar event: ${e.message}")
+            if (BuildConfig.DEBUG) {
+                Log.w("CalendarBridge", "Failed to insert Calendar event: ${e.message}")
+            }
             -1L
         }
     }
@@ -218,7 +221,9 @@ object CalendarScheduleBridge {
             val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
             uri?.lastPathSegment?.toLongOrNull() ?: -1L
         } catch (e: Exception) {
-            Log.w("CalendarBridge", "Failed to insert Strict Lock-In event: ${e.message}")
+            if (BuildConfig.DEBUG) {
+                Log.w("CalendarBridge", "Failed to insert Strict Lock-In event: ${e.message}")
+            }
             -1L
         }
     }
@@ -289,7 +294,9 @@ object CalendarScheduleBridge {
                 }
             }
         } catch (e: Exception) {
-            Log.w("CalendarBridge", "Failed to query Calendar events: ${e.message}")
+            if (BuildConfig.DEBUG) {
+                Log.w("CalendarBridge", "Failed to query Calendar events: ${e.message}")
+            }
         }
         return result
     }
@@ -360,7 +367,9 @@ object CalendarScheduleBridge {
                 }
             }
         } catch (e: Exception) {
-            Log.w("CalendarBridge", "Failed to query Strict Lock-In Calendar events: ${e.message}")
+            if (BuildConfig.DEBUG) {
+                Log.w("CalendarBridge", "Failed to query Strict Lock-In Calendar events: ${e.message}")
+            }
         }
         return result
     }
@@ -394,7 +403,9 @@ object CalendarScheduleBridge {
         try {
             context.startActivity(intent)
         } catch (e: Exception) {
-            Log.w("CalendarBridge", "No Calendar app available to handle intent: ${e.message}")
+            if (BuildConfig.DEBUG) {
+                Log.w("CalendarBridge", "No Calendar app available to handle intent: ${e.message}")
+            }
         }
     }
 
@@ -426,7 +437,9 @@ object CalendarScheduleBridge {
         try {
             context.startActivity(intent)
         } catch (e: Exception) {
-            Log.w("CalendarBridge", "No Calendar app available to handle Strict Period intent: ${e.message}")
+            if (BuildConfig.DEBUG) {
+                Log.w("CalendarBridge", "No Calendar app available to handle Strict Period intent: ${e.message}")
+            }
         }
     }
 
@@ -436,7 +449,9 @@ object CalendarScheduleBridge {
             val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, calendarEventId)
             context.contentResolver.delete(uri, null, null) > 0
         } catch (e: Exception) {
-            Log.w("CalendarBridge", "Failed to delete Calendar event: ${e.message}")
+            if (BuildConfig.DEBUG) {
+                Log.w("CalendarBridge", "Failed to delete Calendar event: ${e.message}")
+            }
             false
         }
     }
@@ -480,7 +495,9 @@ object CalendarScheduleBridge {
                 }
             }
         } catch (e: Exception) {
-            Log.w("CalendarBridge", "Unable to locate writable Calendar: ${e.message}")
+            if (BuildConfig.DEBUG) {
+                Log.w("CalendarBridge", "Unable to locate writable Calendar: ${e.message}")
+            }
         }
         return fallbackId
     }
