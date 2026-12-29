@@ -24,10 +24,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +53,10 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.service.AccessHapticEngine
+import com.example.update.AppUpdateCheckResult
+import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateInfo
+import kotlinx.coroutines.launch
 import com.example.ui.components.FloatingPillNavBar
 import com.example.ui.screens.CloudSyncSheetContent
 import com.example.ui.screens.InsightsRewardsScreen
@@ -177,6 +186,37 @@ fun AccessRootApp(
         }
     }
 
+    val coroutineScope = rememberCoroutineScope()
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateStatusText by remember { mutableStateOf("v${BuildConfig.VERSION_NAME} • Tap to check GitHub Releases") }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+
+    fun runUpdateCheck(force: Boolean) {
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        coroutineScope.launch {
+            when (val res = AppUpdateChecker.checkForUpdate(context, force = force)) {
+                is AppUpdateCheckResult.UpdateAvailable -> {
+                    availableUpdate = res.info
+                    updateStatusText = "Update available: v${res.info.latestVersion}"
+                }
+                AppUpdateCheckResult.UpToDate -> {
+                    if (force) updateStatusText = "You're up to date (v${BuildConfig.VERSION_NAME})"
+                }
+                AppUpdateCheckResult.Skipped -> Unit
+                AppUpdateCheckResult.Throttled -> Unit
+                is AppUpdateCheckResult.Error -> {
+                    if (force) updateStatusText = "Check failed — try again later"
+                }
+            }
+            isCheckingUpdate = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runUpdateCheck(force = false)
+    }
+
     // Pause ViewModel background tick when app is backgrounded to preserve battery
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.setAppForeground(true)
@@ -226,7 +266,10 @@ fun AccessRootApp(
                     viewModel.onCalendarPermissionResult(context, granted)
                 },
                 onSyncCalendar = { viewModel.syncFromDeviceCalendar() },
-                onOpenSyncSheet = { showSyncSheet = true }
+                onOpenSyncSheet = { showSyncSheet = true },
+                updateStatusText = updateStatusText,
+                isCheckingUpdate = isCheckingUpdate,
+                onCheckForUpdates = { runUpdateCheck(force = true) }
             )
         } else {
             Crossfade(
@@ -336,5 +379,58 @@ fun AccessRootApp(
                 onTriggerSync = viewModel::triggerCloudSync
             )
         }
+    }
+
+    availableUpdate?.let { update ->
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = "Update Available • v${update.latestVersion}",
+                    color = colors.espresso
+                )
+            },
+            text = {
+                val notes = update.releaseNotes.ifBlank {
+                    "A newer version of Access is ready to install."
+                }
+                Text(
+                    text = "You're on v${BuildConfig.VERSION_NAME}.\n\n$notes",
+                    color = colors.taupe
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        AccessHapticEngine.tapLight()
+                        AppUpdateChecker.openUpdateLink(context, update)
+                        availableUpdate = null
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.matteBlack,
+                        contentColor = colors.onMatteBlack
+                    )
+                ) {
+                    Text("Update Now")
+                }
+            },
+            dismissButton = {
+                androidx.compose.foundation.layout.Row {
+                    TextButton(
+                        onClick = {
+                            AppUpdateChecker.skipVersion(context, update.tagName)
+                            availableUpdate = null
+                        }
+                    ) {
+                        Text("Skip Version", color = colors.taupe)
+                    }
+                    TextButton(onClick = { availableUpdate = null }) {
+                        Text("Later", color = colors.espresso)
+                    }
+                }
+            }
+        )
     }
 }

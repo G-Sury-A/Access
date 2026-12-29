@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -90,6 +91,9 @@ fun SettingsScreen(
     onCalendarPermissionResult: (Boolean) -> Unit,
     onSyncCalendar: () -> Unit,
     onOpenSyncSheet: () -> Unit,
+    updateStatusText: String = "",
+    isCheckingUpdate: Boolean = false,
+    onCheckForUpdates: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -521,6 +525,31 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // App Updates (GitHub Releases)
+            item {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "APP UPDATES",
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.taupe
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingsPermissionRow(
+                        icon = Icons.Rounded.SystemUpdate,
+                        title = "Check for Updates",
+                        subtitle = updateStatusText.ifBlank { "Check GitHub Releases for newer versions" },
+                        granted = updateStatusText.startsWith("You're up to date"),
+                        actionLabel = if (isCheckingUpdate) "Checking…" else "Check",
+                        alwaysClickable = !isCheckingUpdate,
+                        testTag = "settings_check_updates_row",
+                        onClick = {
+                            AccessHapticEngine.tapLight()
+                            onCheckForUpdates()
+                        }
+                    )
                 }
             }
         }
