@@ -407,6 +407,70 @@ internal class ShieldOverlayRenderer(private val context: Context) {
         return ActiveOverlayHandle(root, card, pulse)
     }
 
+    fun buildEarnedBreakOverlay(
+        platformPackageName: String? = null,
+        platformName: String,
+        badgeText: String,
+        titleText: String,
+        messageText: String,
+        focusMinutes: Int,
+        isDark: Boolean,
+        onTakeBreak: () -> Unit,
+        onStayFocused: () -> Unit
+    ): ActiveOverlayHandle {
+        val base = palette(isDark)
+        val sage = if (isDark) Color.parseColor("#8AA895") else Color.parseColor("#758F7E")
+        val sageTint = if (isDark) Color.parseColor("#2A8AA895") else Color.parseColor("#22758F7E")
+        // Reuse the exact Access shell, swapping only the accent to calm Sage for Earned Break
+        val p = base.copy(terracotta = sage, terracottaTint = sageTint)
+        val focusLabel = if (focusMinutes >= 60) "${focusMinutes / 60}h ${focusMinutes % 60}m FOCUS" else "${focusMinutes}m FOCUS"
+
+        val (root, card, pulse) = createBaseShell(
+            p = p,
+            platformPackageName = platformPackageName,
+            badgeText = badgeText,
+            rightTelemetry = focusLabel,
+            titleText = "$titleText • $platformName",
+            subtitleText = messageText,
+            showDotMatrix = true,
+            onBackPressed = onTakeBreak
+        )
+
+        card.addView(
+            buildPrimaryCapsuleButton(
+                p = p,
+                label = "Enjoy Break (Not Counted)",
+                onClick = onTakeBreak
+            )
+        )
+
+        val secondaryBtn = TextView(context).apply {
+            text = "Stay Focused Instead"
+            setTextColor(p.taupe)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = sansMedium
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(12), dp(16), dp(6))
+            isClickable = true
+            isFocusable = true
+            attachTactilePressPhysics(this, pressedScale = 0.96f)
+            setOnClickListener {
+                AccessHapticEngine.tapLight()
+                onStayFocused()
+            }
+        }
+        card.addView(
+            secondaryBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        )
+
+        return ActiveOverlayHandle(root, card, pulse)
+    }
+
     fun buildNeuralGuardOverlay(
         platformPackageName: String? = null,
         platformName: String,

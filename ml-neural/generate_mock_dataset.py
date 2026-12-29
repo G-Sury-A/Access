@@ -283,14 +283,18 @@ def build_feature_dataset(events: List[dict], engine: PatternHourlyEngineMirror,
             weight = 1.25 if ev["source"] == "MANUAL_JOURNAL" else 1.0
             ev_for_enc = ev
 
+        day_key, local_hour, _ = engine._resolve_local_slot(ts)
         samples.append(
             {
                 "features": encode_features(ev_for_enc, rolling_7d_urge_rate=rolling_rate),
                 "label": label,
                 "softTarget": round(soft_target, 5),
                 "weight": weight,
-                "hour": ev["hourOfDay"],
+                "hour": local_hour,
                 "splitGroup": "telemetry",
+                "timestampMs": ts,
+                "eventId": ev["id"],
+                "dayKey": day_key,
             }
         )
 
@@ -308,8 +312,11 @@ def build_feature_dataset(events: List[dict], engine: PatternHourlyEngineMirror,
                     "label": label,
                     "softTarget": round(soft_target, 5),
                     "weight": 1.15,
-                    "hour": ev["hourOfDay"],
+                    "hour": local_hour,
                     "splitGroup": "telemetry_presession",
+                    "timestampMs": ts,
+                    "eventId": ev["id"],
+                    "dayKey": day_key,
                 }
             )
 

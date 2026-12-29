@@ -94,6 +94,9 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     private var neuralOverrideUntilMs: Long = 0L
 
     @Volatile
+    private var earnedBreakUntilMs: Long = 0L
+
+    @Volatile
     private var currentForegroundSupportedPkg: String? = null
 
     @Volatile
@@ -269,6 +272,10 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                     val dao = AccessDatabase.getInstance(applicationContext).accessDao()
                     val strictNow = dao.getUserStateSnapshot()?.strictModeEnabled == true
                     neuralRepo.maybeRecordCleanActiveHour(strictNow)
+                    // Proactively notify 15–35 minutes before an upcoming predicted urge spike window
+                    neuralRepo.checkUpcomingSpikeAlert(eventNow)?.let { alert ->
+                        sendPreSpikeNotification(alert.title, alert.message)
+                    }
                 }
             }
             return
@@ -733,7 +740,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             ?: return false
         if (neuralSnap.maturityStage != NeuralMaturityStage.READY.name ||
             neuralSnap.autoGuardPausedByUser ||
-            now < neuralOverrideUntilMs
+            now < neuralOverrideUntilMs ||
+            now < earnedBreakUntilMs
         ) {
             return false
         }
@@ -757,6 +765,30 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             )
         ) {
             return false
+        }
+
+        // Before blocking during a high-urge window, check if the user earned an intentional break
+        // after sustained focus. If so, allow it without counting as an urge and show a calm pop-up.
+        val earnedBreak = neuralRepo.evaluateEarnedBreak(currentUrgeRisk = risk, nowMs = now)
+        if (earnedBreak.allowed) {
+            withContext(NonCancellable) {
+                earnedBreakUntilMs = now + com.example.neural.EarnedBreakModel.EARNED_BREAK_GRACE_MS
+                neuralRiskCache.remove(normalizedPkg)
+                if (!isOverlayShowing) {
+                    lastInterceptionMs = now
+                    showEarnedBreakOverlayOnMain(
+                        packageName = normalizedPkg,
+                        platformName = rule.displayName,
+                        detection = detection,
+                        badgeText = earnedBreak.badgeText,
+                        titleText = earnedBreak.title,
+                        messageText = earnedBreak.message,
+                        focusMinutes = earnedBreak.focusMinutes,
+                        isDark = resolveDarkTheme()
+                    )
+                }
+            }
+            return true
         }
 
         withContext(NonCancellable) {
@@ -860,6 +892,45 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                     AccessSoundEngine.playShieldSnap(locked = true)
                     dismissOverlayOnMain(animate = true) {
                         performGlobalAction(GLOBAL_ACTION_HOME)
+                    }
+                }
+            )
+            attachOverlayHandle(wm, handle)
+        }
+    }
+
+    private fun showEarnedBreakOverlayOnMain(
+        packageName: String,
+        platformName: String,
+        detection: SurfaceDetection,
+        badgeText: String,
+        titleText: String,
+        messageText: String,
+        focusMinutes: Int,
+        isDark: Boolean
+    ) {
+        mainHandler.post {
+            if (isOverlayShowing) return@post
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+
+            val handle = overlayRenderer.buildEarnedBreakOverlay(
+                platformPackageName = packageName,
+                platformName = platformName,
+                badgeText = badgeText,
+                titleText = titleText,
+                messageText = messageText,
+                focusMinutes = focusMinutes,
+                isDark = isDark,
+                onTakeBreak = {
+                    AccessHapticEngine.tapLight()
+                    dismissOverlayOnMain(animate = true)
+                },
+                onStayFocused = {
+                    AccessHapticEngine.lockEngaged()
+                    AccessSoundEngine.playShieldSnap(locked = true)
+                    earnedBreakUntilMs = 0L
+                    dismissOverlayOnMain(animate = true) {
+                        navigateBackFromShortFormWithVerify(packageName, detection)
                     }
                 }
             )
@@ -1886,6 +1957,37 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun sendPreSpikeNotification(title: String, message: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            104,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { manager.notify(PRESPIKE_NOTIFICATION_ID, notification) }
+    }
+
     private fun sendNeuralAdvisoryNotification(platformName: String, riskPercent: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -1993,6 +2095,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         private const val NOTIFICATION_ID = 4091
         private const val NEURAL_NOTIFICATION_ID = 4092
         private const val PAYMENT_PAUSED_NOTIFICATION_ID = 4093
+        private const val PRESPIKE_NOTIFICATION_ID = 4094
         private const val INTERCEPTION_COOLDOWN_MS = 350L
         private const val CONTENT_EVENT_THROTTLE_MS = 150L
         private const val SETTLING_CHECK_DELAY_MS = 220L

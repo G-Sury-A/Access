@@ -13,6 +13,8 @@ import com.example.data.local.NeuralTrigger
 import com.example.data.local.UrgeTelemetryEvent
 import com.example.neural.CurrentHourSnapshot
 import com.example.neural.DeviceContextClassifier
+import com.example.neural.EarnedBreakDecision
+import com.example.neural.EarnedBreakModel
 import com.example.neural.EmergingSurgeItem
 import com.example.neural.FeatureAttribution
 import com.example.neural.FeatureEncoder
@@ -21,7 +23,9 @@ import com.example.neural.HourlyCurvePoint
 import com.example.neural.LiveDeviceContext
 import com.example.neural.PatternHourlyEngine
 import com.example.neural.PatternInsightAnalyzer
+import com.example.neural.PreSpikePredictor
 import com.example.neural.TrainingResult
+import com.example.neural.UpcomingSpikeAlert
 import com.example.neural.UrgeNeuralNetwork
 import com.example.neural.WeightedSample
 import com.example.service.UsageStatsTracker
@@ -54,6 +58,10 @@ class NeuralRepository(
     private val engine = PatternHourlyEngine()
     private val encoder = FeatureEncoder()
     private val network = UrgeNeuralNetwork()
+    private val earnedBreakModel = EarnedBreakModel()
+    private val advisorPrefs by lazy {
+        appContext.getSharedPreferences("access_neural_v3_advisor", Context.MODE_PRIVATE)
+    }
     private val insightAnalyzer = PatternInsightAnalyzer()
     private val engineMutex = Mutex()
 
@@ -125,6 +133,7 @@ class NeuralRepository(
         val assetLoaded = runCatching {
             appContext.assets.open(UrgeNeuralNetwork.PRETRAINED_ASSET_PATH).bufferedReader().use { reader ->
                 val json = reader.readText()
+                earnedBreakModel.deserializeFromAssetJson(json)
                 if (network.deserializeWeights(json)) {
                     mlpThreshold = network.readOptimalThreshold(json) ?: DEFAULT_ALERT_THRESHOLD
                     true
@@ -690,11 +699,86 @@ class NeuralRepository(
             }
         }
 
+    suspend fun evaluateEarnedBreak(
+        currentUrgeRisk: Float,
+        nowMs: Long = System.currentTimeMillis()
+    ): EarnedBreakDecision = withContext(Dispatchers.IO) {
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            ensureMlpLoadedLocked()
+            val gapMinutes = computeGapSinceLastUrgeMinutes(nowMs)
+            val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, nowMs)
+            val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+            val burst60m = neuralDao.getEventsInWindow(nowMs - 60L * 60_000L, nowMs)
+                .count { it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name }
+            val weekEvents = neuralDao.getEventsAfter(nowMs - 7L * 24L * 3600_000L)
+            val rollingRate = if (weekEvents.isEmpty()) 0.5f else {
+                weekEvents.count {
+                    it.outcome == NeuralOutcome.SCROLLED.name || it.outcome == NeuralOutcome.BLOCKED.name
+                }.toFloat() / weekEvents.size.toFloat()
+            }
+            val lastBreakMs = advisorPrefs.getLong("last_earned_break_ms", 0L)
+            val cooldownActive = lastBreakMs > 0L && (nowMs - lastBreakMs) < EarnedBreakModel.EARNED_BREAK_COOLDOWN_MS
+
+            val decision = earnedBreakModel.evaluate(
+                focusMinutes = gapMinutes,
+                burst60m = burst60m,
+                appSwitchCount5m = liveCtx.appSwitchesLast5m,
+                contextState = liveCtx.contextState,
+                isCharging = liveCtx.isCharging,
+                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                cooldownActive = cooldownActive,
+                currentUrgeRisk = currentUrgeRisk,
+                rolling7dUrgeRate = rollingRate
+            )
+            if (decision.allowed) {
+                // Intentionally DO NOT record an urge event or mutate PatternHourlyEngine!
+                val count = advisorPrefs.getInt("earned_breaks_count", 0) + 1
+                advisorPrefs.edit()
+                    .putLong("last_earned_break_ms", nowMs)
+                    .putInt("earned_breaks_count", count)
+                    .apply()
+            }
+            decision
+        }
+    }
+
+    suspend fun checkUpcomingSpikeAlert(
+        nowMs: Long = System.currentTimeMillis()
+    ): UpcomingSpikeAlert? = withContext(Dispatchers.IO) {
+        engineMutex.withLock {
+            ensureLoadedLocked()
+            val curvePoints = engine.get24HourPoints(nowMs)
+            val events = neuralDao.getAllEventsSnapshot()
+            val lastSlot = advisorPrefs.getString("last_prespike_slot", null)
+            val alert = PreSpikePredictor.evaluateUpcomingSpike(
+                curvePoints = curvePoints,
+                events = events,
+                nowMs = nowMs,
+                lastAlertSlotKey = lastSlot
+            )
+            if (alert != null) {
+                advisorPrefs.edit().putString("last_prespike_slot", alert.dateKey).apply()
+            }
+            alert
+        }
+    }
+
     suspend fun generateInsights(): List<String> = withContext(Dispatchers.IO) {
         engineMutex.withLock {
             ensureLoadedLocked()
+            val now = System.currentTimeMillis()
             val events = neuralDao.getAllEventsSnapshot()
-            engine.generatePatternInsights(events, System.currentTimeMillis())
+            val curvePoints = engine.get24HourPoints(now)
+            val earnedCount = advisorPrefs.getInt("earned_breaks_count", 0)
+            val dayInsights = PreSpikePredictor.buildDayAwareInsights(
+                events = events,
+                curvePoints = curvePoints,
+                earnedBreaksCount = earnedCount,
+                nowMs = now
+            )
+            val baseInsights = engine.generatePatternInsights(events, now)
+            (dayInsights + baseInsights).distinct().take(7)
         }
     }
 
@@ -852,7 +936,7 @@ class NeuralRepository(
         val sevenDaysMs = 7L * 24L * 3600_000L
         val window = ArrayDeque<Pair<Long, Boolean>>()
         var posInWindow = 0
-        val out = ArrayList<WeightedSample>(events.size * 2)
+        val out = ArrayList<WeightedSample>(events.size)
         for (ev in events) {
             while (window.isNotEmpty() && (ev.timestampMs - window.first().first) > sevenDaysMs) {
                 if (window.removeFirst().second) posInWindow--
@@ -861,27 +945,24 @@ class NeuralRepository(
             val rollingRate = if (window.isEmpty()) 0.5f else (posInWindow.toFloat() / window.size.toFloat())
             window.addLast(ev.timestampMs to isPos)
             if (isPos) posInWindow++
-            val weight = if (ev.source == NeuralEventSource.MANUAL_JOURNAL.name) 1.25f else 1.0f
+            val isManual = ev.source == NeuralEventSource.MANUAL_JOURNAL.name
+            val weight = if (isManual) 1.25f else 1.0f
             val label = if (isPos) 1f else 0f
-            out.add(
-                WeightedSample(
-                    features = encoder.encode(ev, rolling7dUrgeRate = rollingRate),
-                    label = label,
-                    weight = weight
+            // Strip post-session / hardcoded label-leak fields (urgeIntensity, duration, strictMode)
+            // on automatic events so online fine-tuning stays sharp at live pre-session interception.
+            val trainingEvent = if (isManual) {
+                ev.copy(sessionDurationSeconds = 0, strictModeActive = false)
+            } else {
+                ev.copy(
+                    sessionDurationSeconds = 0,
+                    urgeIntensity = 3,
+                    trigger = NeuralTrigger.AUTO_SIGNAL.name,
+                    strictModeActive = false
                 )
-            )
-            // Also include pre-session masked variant so online fine-tuning preserves live interception accuracy
+            }
             out.add(
                 WeightedSample(
-                    features = encoder.encode(
-                        ev.copy(
-                            sessionDurationSeconds = 0,
-                            urgeIntensity = 3,
-                            trigger = NeuralTrigger.AUTO_SIGNAL.name,
-                            strictModeActive = false
-                        ),
-                        rolling7dUrgeRate = rollingRate
-                    ),
+                    features = encoder.encode(trainingEvent, rolling7dUrgeRate = rollingRate),
                     label = label,
                     weight = weight
                 )

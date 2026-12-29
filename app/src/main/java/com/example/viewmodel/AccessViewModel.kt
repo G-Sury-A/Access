@@ -396,7 +396,8 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     private val calendarPermissionGranted = MutableStateFlow(false)
     private val nowClockMs = MutableStateFlow(System.currentTimeMillis())
     private val isAppInForeground = MutableStateFlow(true)
-    private val currentAuthUser = MutableStateFlow<FirebaseUser?>(Firebase.auth.currentUser)
+    private val firebaseAuth: FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
+    private val currentAuthUser = MutableStateFlow<FirebaseUser?>(firebaseAuth?.currentUser)
     private val syncStatus = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     private val feedbackMessage = MutableStateFlow<String?>(null)
 
@@ -584,7 +585,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         AccessHapticEngine.init(application.applicationContext)
-        Firebase.auth.addAuthStateListener(authListener)
+        firebaseAuth?.addAuthStateListener(authListener)
         viewModelScope.launch(safeIoHandler) {
             repository.ensureInitialized()
             neuralRepository.ensureNetworkLoaded()
@@ -700,7 +701,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
-        Firebase.auth.removeAuthStateListener(authListener)
+        firebaseAuth?.removeAuthStateListener(authListener)
         super.onCleared()
     }
 
@@ -1147,7 +1148,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onGoogleSignedIn() {
-        currentAuthUser.value = Firebase.auth.currentUser
+        currentAuthUser.value = firebaseAuth?.currentUser
         triggerCloudSync()
     }
 

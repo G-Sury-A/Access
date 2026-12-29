@@ -117,6 +117,71 @@ def calibrate_threshold(preds: List[Tuple[float, float]]) -> Dict[str, float]:
     return best
 
 
+def chronological_split(
+    samples: List[dict],
+    train_frac: float = 0.70,
+    val_frac: float = 0.15,
+) -> Tuple[List[dict], List[dict], List[dict], List[dict], dict]:
+    """
+    Leak-free chronological split by local calendar day on real telemetry events.
+    Synthetic `pattern_grid` rows and `telemetry_presession` mirrors of training events
+    stay strictly in `train_s`. `val_s` and `test_s` contain ONLY unseen real `telemetry`
+    events (plus `test_presession_s` for live pre-session interception evaluation).
+    """
+    real_telem = [s for s in samples if s.get("splitGroup") == "telemetry" and "dayKey" in s]
+    days = sorted({s["dayKey"] for s in real_telem})
+    if len(days) < 4:
+        tr, va, te = stratified_split(samples)
+        return tr, va, te, [], {"mode": "stratified_fallback", "days": days}
+
+    n_days = len(days)
+    n_tr_days = max(1, int(round(n_days * train_frac)))
+    n_va_days = max(1, int(round(n_days * val_frac)))
+    if n_tr_days + n_va_days >= n_days:
+        n_va_days = 1
+        n_tr_days = max(1, n_days - 2)
+
+    train_days = set(days[:n_tr_days])
+    val_days = set(days[n_tr_days:n_tr_days + n_va_days])
+    test_days = set(days[n_tr_days + n_va_days:])
+
+    train_s = []
+    val_s = []
+    test_s = []
+    test_presession_s = []
+    for s in samples:
+        grp = s.get("splitGroup")
+        dk = s.get("dayKey")
+        if grp == "pattern_grid":
+            train_s.append(s)
+        elif grp == "telemetry":
+            if dk in train_days:
+                train_s.append(s)
+            elif dk in val_days:
+                val_s.append(s)
+            elif dk in test_days:
+                test_s.append(s)
+        elif grp == "telemetry_presession":
+            if dk in train_days:
+                train_s.append(s)
+            elif dk in test_days:
+                test_presession_s.append(s)
+
+    summary = {
+        "mode": "chronological_by_day",
+        "trainDays": sorted(train_days),
+        "valDays": sorted(val_days),
+        "testDays": sorted(test_days),
+        "trainSamplesTotal": len(train_s),
+        "trainRealTelemetry": sum(1 for s in train_s if s.get("splitGroup") == "telemetry"),
+        "trainPatternGrid": sum(1 for s in train_s if s.get("splitGroup") == "pattern_grid"),
+        "valRealTelemetry": len(val_s),
+        "testRealTelemetry": len(test_s),
+        "testPresessionTelemetry": len(test_presession_s),
+    }
+    return train_s, val_s, test_s, test_presession_s, summary
+
+
 def compute_24h_curve_parity(net_forward_fn, ground_truth: dict) -> dict:
     """Evaluates how closely the trained MLP mirrors PatternHourlyEngine's 24h baseline curve."""
     gt_curve = ground_truth["curve24h"]
@@ -158,14 +223,19 @@ def compute_24h_curve_parity(net_forward_fn, ground_truth: dict) -> dict:
     corr = num / den if den > 1e-9 else 0.0
 
     active_vals = [c["mlpPercent"] for c in mlp_curve if c["isActive"]]
+    active_gt = [float(c["gtPercent"]) for c in mlp_curve if c["isActive"]]
     quiet_vals = [c["mlpPercent"] for c in mlp_curve if not c["isActive"]]
     min_active = min(active_vals) if active_vals else 0.0
     max_quiet = max(quiet_vals) if quiet_vals else 0.0
     mae = sum(abs(x - y) for x, y in zip(xs, ys)) / 24.0
+    active_mae = (sum(abs(x - y) for x, y in zip(active_vals, active_gt)) / len(active_vals)) if active_vals else 0.0
+    active_bias = (sum(x - y for x, y in zip(active_vals, active_gt)) / len(active_vals)) if active_vals else 0.0
 
     return {
         "pearsonR": round(corr, 4),
         "maePercent": round(mae, 2),
+        "activeMaePercent": round(active_mae, 2),
+        "activeBiasPercent": round(active_bias, 2),
         "minActiveHourPercent": round(min_active, 2),
         "maxQuietHourPercent": round(max_quiet, 2),
         "perfectPeakQuietSeparation": min_active > max_quiet,
@@ -179,11 +249,13 @@ def train_pure_python(
     test_s: List[dict],
     ground_truth: dict,
     epochs: int = 80,
+    test_presession_s: List[dict] | None = None,
 ) -> Tuple[dict, dict]:
     configs = [
-        {"seed": 42, "lr": 0.0045, "l2": 0.0003, "soft_mix": 0.65, "batch_size": 16},
-        {"seed": 1337, "lr": 0.0038, "l2": 0.00035, "soft_mix": 0.72, "batch_size": 16},
-        {"seed": 7, "lr": 0.0052, "l2": 0.00025, "soft_mix": 0.60, "batch_size": 12},
+        {"seed": 42, "lr": 0.0040, "l2": 0.0004, "soft_mix": 0.85, "batch_size": 16},
+        {"seed": 1337, "lr": 0.0036, "l2": 0.0005, "soft_mix": 0.92, "batch_size": 16},
+        {"seed": 7, "lr": 0.0045, "l2": 0.00035, "soft_mix": 0.78, "batch_size": 12},
+        {"seed": 2026, "lr": 0.0032, "l2": 0.0006, "soft_mix": 1.00, "batch_size": 16},
     ]
 
     best_bundle = None
@@ -223,10 +295,12 @@ def train_pure_python(
             parity = compute_24h_curve_parity(net.forward, ground_truth)
 
             score = (
-                val_cal["f05"] * 1.4
+                val_cal["f05"] * 1.2
                 + val_cal["accuracy"] * 0.6
                 + parity["pearsonR"] * 0.8
-                - val_cal["brier"] * 0.6
+                - val_cal["brier"] * 0.7
+                - (parity["maePercent"] / 100.0) * 1.6
+                - (parity["activeMaePercent"] / 100.0) * 1.2
                 + (0.25 if parity["perfectPeakQuietSeparation"] else -0.25)
             )
             if score > best_epoch_score:
@@ -247,6 +321,10 @@ def train_pure_python(
             thresh = best_val_metrics["val"]["threshold"]
             test_preds = [(eval_net.forward(s["features"]), s["label"]) for s in test_s]
             test_metrics = evaluate_predictions(test_preds, thresh)
+            pre_metrics = None
+            if test_presession_s:
+                pre_preds = [(eval_net.forward(s["features"]), s["label"]) for s in test_presession_s]
+                pre_metrics = evaluate_predictions(pre_preds, thresh)
             best_bundle = (
                 best_val_snapshot,
                 {
@@ -256,6 +334,7 @@ def train_pure_python(
                     "optimalThreshold": thresh,
                     "valMetrics": best_val_metrics["val"],
                     "testMetrics": test_metrics,
+                    "testPresessionMetrics": pre_metrics,
                     "curve24hParity": best_val_metrics["parity"],
                 },
             )
@@ -338,10 +417,12 @@ def train_pytorch(
             val_cal = calibrate_threshold(list(zip(p_va, [s["label"] for s in val_s])))
             parity = compute_24h_curve_parity(fwd_fn, ground_truth)
             score = (
-                val_cal["f05"] * 1.4
+                val_cal["f05"] * 1.2
                 + val_cal["accuracy"] * 0.6
                 + parity["pearsonR"] * 0.8
-                - val_cal["brier"] * 0.6
+                - val_cal["brier"] * 0.7
+                - (parity["maePercent"] / 100.0) * 1.6
+                - (parity["activeMaePercent"] / 100.0) * 1.2
                 + (0.25 if parity["perfectPeakQuietSeparation"] else -0.25)
             )
             if score > best_score:
@@ -398,13 +479,17 @@ def main() -> None:
     with open(os.path.join(data_dir, "mock_hourly_ground_truth.json"), encoding="utf-8") as f:
         ground_truth = json.load(f)
 
-    train_s, val_s, test_s = stratified_split(samples)
+    train_s, val_s, test_s, test_presession_s, split_summary = chronological_split(samples)
     use_torch = (args.backend == "torch") or (args.backend == "auto" and HAS_TORCH)
 
     if use_torch:
         weights_dict, metrics = train_pytorch(train_s, val_s, test_s, ground_truth, epochs=max(args.epochs, 100))
     else:
-        weights_dict, metrics = train_pure_python(train_s, val_s, test_s, ground_truth, epochs=args.epochs)
+        weights_dict, metrics = train_pure_python(
+            train_s, val_s, test_s, ground_truth, epochs=args.epochs, test_presession_s=test_presession_s
+        )
+    metrics["splitSummary"] = split_summary
+    metrics["tzOffsetMinutes"] = ground_truth.get("tzOffsetMinutes", 0)
 
     # Embed calibrated threshold metadata cleanly (UrgeNeuralNetwork.deserializeWeights reads exact matrix/array keys)
     export_payload = {
@@ -423,12 +508,15 @@ def main() -> None:
     with open(metrics_path, "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
 
+    print(f"Split: {split_summary['mode']} | train={split_summary.get('trainRealTelemetry')} real (+{split_summary.get('trainPatternGrid')} grid) | val={split_summary.get('valRealTelemetry')} real | test={split_summary.get('testRealTelemetry')} real | tzOffsetMin={metrics['tzOffsetMinutes']}")
     print(f"Backend: {metrics['backend']} | Best epoch: {metrics['bestEpoch']} | Optimal threshold: {metrics['optimalThreshold']}")
-    print(f"Validation: {metrics['valMetrics']}")
-    print(f"Held-out Test: {metrics['testMetrics']}")
+    print(f"Validation (unseen real days): {metrics['valMetrics']}")
+    print(f"Held-out Test (unseen real days): {metrics['testMetrics']}")
+    if metrics.get("testPresessionMetrics"):
+        print(f"Held-out Test Pre-Session (live interception): {metrics['testPresessionMetrics']}")
     p = metrics["curve24hParity"]
     print(
-        f"24h Parity vs PatternHourlyEngine: r={p['pearsonR']} | MAE={p['maePercent']}% | "
+        f"24h Parity vs PatternHourlyEngine: r={p['pearsonR']} | MAE={p['maePercent']}% | activeMAE={p.get('activeMaePercent')}% | activeBias={p.get('activeBiasPercent')}% | "
         f"minActive={p['minActiveHourPercent']}% > maxQuiet={p['maxQuietHourPercent']}% ({p['perfectPeakQuietSeparation']})"
     )
     print(f"Saved weights to:\n  - {art_weights_path}\n  - {asset_weights_path}")

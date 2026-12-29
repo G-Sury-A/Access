@@ -318,7 +318,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 flushIfNeeded()
             }
 
-            for (ev in neuralEvents.sortedBy { it.timestampMs }.takeLast(300)) {
+            for (ev in neuralEvents.sortedBy { it.timestampMs }.takeLast(1500)) {
                 val docId = sanitizeDocId(ev.id)
                 if (docId in existingNeuralIds) continue
                 val evRef = userRef.collection("neuralEvents").document(docId)
@@ -381,7 +381,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 }
             }
 
-            for (ev in events.sortedBy { it.timestampMs }.takeLast(300)) {
+            for (ev in events.sortedBy { it.timestampMs }.takeLast(1500)) {
                 val docId = sanitizeDocId(ev.id)
                 if (docId in existingIds) continue
                 val evRef = userRef.collection("neuralEvents").document(docId)

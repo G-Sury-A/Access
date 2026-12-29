@@ -17,3 +17,7 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+
+app/google-services.json
+
+ml-neural/data/

@@ -61,7 +61,7 @@ class AccessRepository(
     private val context: Context,
     private val database: AccessDatabase = AccessDatabase.getInstance(context),
     private val preferences: AccessPreferences = AccessPreferences(context),
-    private val cloudSync: CloudSyncRepository = CloudSyncRepository(context)
+    private val cloudSync: CloudSyncRepository? = runCatching { CloudSyncRepository(context) }.getOrNull()
 ) {
     private val dao = database.accessDao()
     private val neuralDao = database.neuralDao()
@@ -1442,10 +1442,12 @@ class AccessRepository(
     }
 
     suspend fun syncWithCloud(): Result<Long> {
-        if (cloudSync.currentUserIdOrNull() == null) {
+        val syncRepo = cloudSync
+            ?: return Result.failure(IllegalStateException("Cloud sync unavailable: missing google-services.json."))
+        if (syncRepo.currentUserIdOrNull() == null) {
             return Result.failure(IllegalStateException("Sign in with Google to enable cloud sync."))
         }
-        val pullResult = cloudSync.pullSnapshot()
+        val pullResult = syncRepo.pullSnapshot()
         if (pullResult.isSuccess) {
             pullResult.getOrNull()?.let { mergeCloudIntoLocal(it) }
         }
@@ -1458,7 +1460,7 @@ class AccessRepository(
         val neuralModel = neuralDao.getModelSnapshot()
         val mlpWeightsJson = readLiveOrPretrainedMlpJson()
 
-        return cloudSync.pushSnapshot(
+        return syncRepo.pushSnapshot(
             state = state,
             rules = rules,
             schedules = schedules,

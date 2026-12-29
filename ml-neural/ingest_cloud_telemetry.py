@@ -14,10 +14,33 @@ import argparse
 import json
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from typing import List
 
 from generate_mock_dataset import build_feature_dataset
 from pattern_hourly_mirror import FEATURE_NAMES, PatternHourlyEngineMirror
+
+
+def infer_tz_offset_minutes(events: List[dict]) -> int:
+    """Finds the timezone offset (in minutes) matching stored hourOfDay vs UTC timestampMs."""
+    if not events:
+        return 0
+    best_offset = 0
+    best_mismatches = len(events) + 1
+    # Check standard 30-minute offsets from UTC-12:00 to UTC+14:00 (prefers smallest |offset| on ties)
+    for offset in sorted(range(-720, 841, 30), key=lambda m: (abs(m), m)):
+        tz = timezone(timedelta(minutes=offset))
+        mismatches = sum(
+            1
+            for e in events
+            if datetime.fromtimestamp(e["timestampMs"] / 1000.0, tz=tz).hour != int(e["hourOfDay"])
+        )
+        if mismatches < best_mismatches:
+            best_mismatches = mismatches
+            best_offset = offset
+            if mismatches == 0:
+                break
+    return best_offset
 
 
 def load_cloud_events(input_path: str) -> List[dict]:
@@ -77,14 +100,20 @@ def load_cloud_events(input_path: str) -> List[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Convert exported Firestore neuralEvents into training dataset.")
     parser.add_argument("--input", required=True, help="Path to exported Firestore neuralEvents JSON or NDJSON")
+    parser.add_argument("--tz-offset-minutes", type=int, default=None, help="Explicit device UTC offset in minutes (default: auto-detect from hourOfDay)")
     args = parser.parse_args()
 
     events = load_cloud_events(args.input)
     if not events:
         raise SystemExit("No neuralEvents found in input file.")
 
+    tz_offset_minutes = (
+        args.tz_offset_minutes
+        if args.tz_offset_minutes is not None
+        else infer_tz_offset_minutes(events)
+    )
     eval_now_ms = max(e["timestampMs"] for e in events) + 60_000
-    engine = PatternHourlyEngineMirror()
+    engine = PatternHourlyEngineMirror(tz_offset_minutes=tz_offset_minutes)
     ingest_results = engine.rebuild_from_chronological_events(events, eval_now_ms)
     curve = engine.get_24h_curve(eval_now_ms)
     samples = build_feature_dataset(events, engine, eval_now_ms)
@@ -94,10 +123,11 @@ def main() -> None:
     os.makedirs(data_dir, exist_ok=True)
 
     with open(os.path.join(data_dir, "mock_urge_telemetry.json"), "w", encoding="utf-8") as f:
-        json.dump({"evalNowMs": eval_now_ms, "events": events}, f, indent=2)
+        json.dump({"evalNowMs": eval_now_ms, "tzOffsetMinutes": tz_offset_minutes, "events": events}, f, indent=2)
 
     gt = {
         "evalNowMs": eval_now_ms,
+        "tzOffsetMinutes": tz_offset_minutes,
         "activeDaysObserved": len(engine.active_day_keys),
         "activePatternHours": [c["hour"] for c in curve if c["isPatternActive"]],
         "dedupCount": sum(1 for r in ingest_results if r["deduplicatedWithRecent"]),
@@ -108,10 +138,12 @@ def main() -> None:
         json.dump(gt, f, indent=2)
 
     with open(os.path.join(data_dir, "mock_feature_dataset.json"), "w", encoding="utf-8") as f:
-        json.dump({"featureNames": FEATURE_NAMES, "samples": samples}, f)
+        json.dump({"featureNames": FEATURE_NAMES, "tzOffsetMinutes": tz_offset_minutes, "samples": samples}, f)
 
+    sign = "+" if tz_offset_minutes >= 0 else "-"
+    ah, am = divmod(abs(tz_offset_minutes), 60)
     print(
-        f"Ingested {len(events)} cloud events ({gt['activeDaysObserved']} days) -> "
+        f"Ingested {len(events)} cloud events ({gt['activeDaysObserved']} days, tz=UTC{sign}{ah:02d}:{am:02d}) -> "
         f"{len(samples)} training samples ready for train_urge_mlp.py"
     )
 

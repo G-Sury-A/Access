@@ -50,7 +50,7 @@ object GoogleAuthManager {
         onSignedIn: (String) -> Unit,
         onUnauthenticated: () -> Unit
     ) {
-        val existing = Firebase.auth.currentUser
+        val existing = runCatching { Firebase.auth.currentUser }.getOrNull()
         if (existing != null) {
             onSignedIn(existing.uid)
             return

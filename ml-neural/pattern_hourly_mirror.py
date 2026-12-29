@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Set, Tuple
 
 
@@ -317,7 +317,9 @@ class HourlyPatternSlot:
 class PatternHourlyEngineMirror:
     """Exact Python mirror of PatternHourlyEngine.kt (UTC by default for deterministic parity)."""
 
-    def __init__(self) -> None:
+    def __init__(self, tz_offset_minutes: int = 0) -> None:
+        self.tz_offset_minutes = tz_offset_minutes
+        self.local_tz = timezone(timedelta(minutes=tz_offset_minutes))
         self.slots: List[HourlyPatternSlot] = [HourlyPatternSlot(h) for h in range(24)]
         self.active_slot_key: Optional[str] = None
         self.active_date_key: Optional[str] = None
@@ -335,9 +337,8 @@ class PatternHourlyEngineMirror:
     def is_calibrating(self) -> bool:
         return len(self.active_day_keys) < CALIBRATING_ACTIVE_DAYS_REQUIRED
 
-    @staticmethod
-    def _resolve_local_slot(ts_ms: int) -> Tuple[str, int, str]:
-        dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+    def _resolve_local_slot(self, ts_ms: int) -> Tuple[str, int, str]:
+        dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=self.local_tz)
         date_key = dt.strftime("%Y-%m-%d")
         hour = dt.hour
         return date_key, hour, f"{date_key}#{hour:02d}"
