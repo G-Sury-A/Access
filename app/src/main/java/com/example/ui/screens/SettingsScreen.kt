@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Vibration
@@ -247,17 +248,29 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Daily Allowance",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.espresso
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = "Daily Allowance",
+                                tint = colors.espresso,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Text(
-                                text = "Follows today's Calendar scroll schedules",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.taupe
-                            )
+                            Column {
+                                Text(
+                                    text = "Daily Allowance",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.espresso
+                                )
+                                Text(
+                                    text = "Follows today's Calendar scroll schedules",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.taupe
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Box(
@@ -494,7 +507,7 @@ fun SettingsScreen(
                                     )
                                     Column {
                                         Text(
-                                            text = "${kind.title} · ${kind.sizeSpec}",
+                                            text = kind.title,
                                             style = MaterialTheme.typography.titleMedium,
                                             color = colors.espresso,
                                             maxLines = 1,
@@ -504,8 +517,13 @@ fun SettingsScreen(
                                             text = kind.subtitle,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.taupe,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = kind.sizeSpec,
+                                            style = AccessMonoStyles.TelemetrySmall,
+                                            color = if (isMaster) colors.terracotta else colors.taupe
                                         )
                                     }
                                 }
@@ -673,7 +691,7 @@ private fun SettingsPermissionRow(
             Icon(
                 imageVector = icon,
                 contentDescription = title,
-                tint = if (granted) colors.sage else colors.espresso,
+                tint = if (granted) colors.sageInk else colors.espresso,
                 modifier = Modifier.size(20.dp)
             )
             Column {
@@ -688,7 +706,7 @@ private fun SettingsPermissionRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.taupe,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -698,7 +716,7 @@ private fun SettingsPermissionRow(
             Icon(
                 imageVector = Icons.Rounded.CheckCircle,
                 contentDescription = "Enabled",
-                tint = colors.sage,
+                tint = colors.sageInk,
                 modifier = Modifier.size(20.dp)
             )
         } else {
@@ -771,7 +789,7 @@ private fun SettingsToggleRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.taupe,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

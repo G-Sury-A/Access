@@ -54,8 +54,11 @@ import com.example.ui.components.AccessSecondaryPillButton
 import com.example.ui.components.AccessSegmentedControl
 import com.example.ui.components.AccessStickySheetShell
 import com.example.ui.components.AccessTopBar
+import com.example.ui.components.AnimatedCounterText
 import com.example.ui.components.EdgeToEdgeDotMatrixHeatmap
+import com.example.ui.components.SegmentedGaugeBar
 import com.example.ui.components.SettingsGearButton
+import com.example.ui.components.starkEntrance
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
 import com.example.viewmodel.AccessUiState
@@ -183,8 +186,11 @@ fun InsightsRewardsScreen(
                     item {
                         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                             BentoCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                showDotMatrix = true
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .starkEntrance(0),
+                                showDotMatrix = false,
+                                showCornerBrackets = true
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -198,13 +204,19 @@ fun InsightsRewardsScreen(
                                             color = colors.taupe
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "${state.userState.currentStreak} days",
+                                        AnimatedCounterText(
+                                            targetValue = state.userState.currentStreak,
+                                            suffix = " days",
                                             style = MaterialTheme.typography.displayMedium.copy(fontSize = 42.sp),
                                             color = colors.espresso
                                         )
+                                        val reclaimedFormatted = if (totalReclaimedMinutes >= 60) {
+                                            "${totalReclaimedMinutes / 60}h ${(totalReclaimedMinutes % 60).toString().padStart(2, '0')}m"
+                                        } else {
+                                            "${totalReclaimedMinutes}m"
+                                        }
                                         Text(
-                                            text = "Best ${state.userState.longestStreak}d • ${totalReclaimedMinutes}m reclaimed",
+                                            text = "Best ${state.userState.longestStreak}d • $reclaimedFormatted reclaimed",
                                             style = AccessMonoStyles.TelemetrySmall,
                                             color = colors.taupe
                                         )
@@ -221,17 +233,17 @@ fun InsightsRewardsScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.AcUnit,
                                                 contentDescription = "Streak freezes",
-                                                tint = colors.lavender,
+                                                tint = colors.lavenderInk,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(modifier = Modifier.height(2.dp))
                                             Text(
-                                                text = "$ownedFreezes/$maxFreezes",
+                                                text = if (ownedFreezes > maxFreezes) "$ownedFreezes" else "$ownedFreezes/$maxFreezes",
                                                 style = AccessMonoStyles.TelemetryMedium,
                                                 color = colors.espresso
                                             )
                                             Text(
-                                                text = "FREEZES",
+                                                text = if (ownedFreezes > maxFreezes) "MAX $maxFreezes" else "FREEZES",
                                                 style = AccessMonoStyles.TelemetrySmall,
                                                 color = colors.taupe
                                             )
@@ -307,7 +319,7 @@ fun InsightsRewardsScreen(
 
                                 AccessPrimaryPillButton(
                                     text = if (ownedFreezes >= maxFreezes) {
-                                        "Streak Freezes Full ($maxFreezes/$maxFreezes)"
+                                        "Streak Freezes Full ($ownedFreezes stocked)"
                                     } else {
                                         "Open Streak Freeze Forge"
                                     },
@@ -327,7 +339,8 @@ fun InsightsRewardsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
+                                .padding(horizontal = 20.dp)
+                                .starkEntrance(1),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             BentoCard(modifier = Modifier.weight(1f)) {
@@ -337,8 +350,9 @@ fun InsightsRewardsScreen(
                                     color = colors.taupe
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = numFmt.format(state.userState.focusPoints),
+                                AnimatedCounterText(
+                                    targetValue = state.userState.focusPoints,
+                                    formatter = { numFmt.format(it) },
                                     style = MaterialTheme.typography.headlineLarge,
                                     color = colors.espresso
                                 )
@@ -430,17 +444,16 @@ fun InsightsRewardsScreen(
                                 Text(
                                     text = "${numFmt.format(state.userState.focusPoints)} / ${numFmt.format(ptsCost)}",
                                     style = AccessMonoStyles.TelemetrySmall,
-                                    color = if (state.userState.focusPoints >= ptsCost) colors.sage else colors.taupe
+                                    color = if (state.userState.focusPoints >= ptsCost) colors.sageInk else colors.taupe
                                 )
                             }
-                            LinearProgressIndicator(
-                                progress = { ptsProgress },
-                                color = if (state.userState.focusPoints >= ptsCost) colors.sage else colors.espresso,
+                            SegmentedGaugeBar(
+                                progress = ptsProgress,
+                                activeColor = if (state.userState.focusPoints >= ptsCost) colors.sage else colors.espresso,
                                 trackColor = colors.softSurface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                segments = 20,
+                                height = 7.dp,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
 
@@ -457,17 +470,16 @@ fun InsightsRewardsScreen(
                                 Text(
                                     text = "${state.userState.vaultBalanceMinutes}m / ${vaultCost}m",
                                     style = AccessMonoStyles.TelemetrySmall,
-                                    color = if (state.userState.vaultBalanceMinutes >= vaultCost) colors.sage else colors.taupe
+                                    color = if (state.userState.vaultBalanceMinutes >= vaultCost) colors.sageInk else colors.taupe
                                 )
                             }
-                            LinearProgressIndicator(
-                                progress = { vaultProgress },
-                                color = if (state.userState.vaultBalanceMinutes >= vaultCost) colors.sage else colors.terracotta,
+                            SegmentedGaugeBar(
+                                progress = vaultProgress,
+                                activeColor = if (state.userState.vaultBalanceMinutes >= vaultCost) colors.sage else colors.terracotta,
                                 trackColor = colors.softSurface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                segments = 20,
+                                height = 7.dp,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
 
@@ -503,7 +515,9 @@ private fun AchievementCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("achievement_card_${ach.id}"),
-        showDotMatrix = canClaim
+        showDotMatrix = canClaim,
+        showCornerBrackets = canClaim,
+        activeSheen = canClaim
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -517,10 +531,15 @@ private fun AchievementCard(
                     .background(swatchBrush),
                 contentAlignment = Alignment.Center
             ) {
+                val badgeIconTint = when {
+                    colors.isDark && ach.materialTier == MaterialBadgeTier.WARM_BRONZE -> colors.espresso
+                    colors.isDark && ach.materialTier == MaterialBadgeTier.RAW_STONE -> colors.espresso
+                    else -> colors.onTerracotta
+                }
                 Icon(
                     imageVector = if (item.isClaimed) Icons.Rounded.Check else Icons.Rounded.WorkspacePremium,
                     contentDescription = ach.title,
-                    tint = colors.onTerracotta.copy(alpha = if (item.isUnlocked) 0.96f else 0.55f),
+                    tint = badgeIconTint.copy(alpha = if (item.isUnlocked) 0.96f else 0.55f),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -544,7 +563,7 @@ private fun AchievementCard(
                         text = "+${ach.vaultRewardMinutes}m",
                         style = AccessMonoStyles.TelemetrySmall,
                         color = when {
-                            item.isClaimed -> colors.sage
+                            item.isClaimed -> colors.sageInk
                             canClaim -> colors.terracotta
                             else -> colors.taupe
                         }
@@ -562,18 +581,17 @@ private fun AchievementCard(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                LinearProgressIndicator(
-                    progress = { item.progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                    color = when {
+                SegmentedGaugeBar(
+                    progress = item.progress,
+                    activeColor = when {
                         item.isClaimed -> colors.sage
                         canClaim -> colors.terracotta
                         else -> colors.espresso
                     },
-                    trackColor = colors.softSurface
+                    trackColor = colors.softSurface,
+                    segments = 18,
+                    height = 6.dp,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -586,7 +604,7 @@ private fun AchievementCard(
                     Text(
                         text = if (item.isClaimed) "CLAIMED" else item.progressLabel,
                         style = AccessMonoStyles.TelemetrySmall,
-                        color = if (item.isClaimed) colors.sage else colors.taupe
+                        color = if (item.isClaimed) colors.sageInk else colors.taupe
                     )
                     if (canClaim) {
                         AccessSecondaryPillButton(

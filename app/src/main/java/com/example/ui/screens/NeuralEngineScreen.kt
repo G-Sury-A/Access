@@ -88,7 +88,11 @@ import com.example.service.UsageStatsTracker
 import com.example.ui.components.AccessSecondaryPillButton
 import com.example.ui.components.AccessSegmentedControl
 import com.example.ui.components.AccessTopBar
+import com.example.ui.components.AnimatedCounterText
+import com.example.ui.components.NeuralTelemetryHorizonHero
+import com.example.ui.components.SegmentedGaugeBar
 import com.example.ui.components.SettingsGearButton
+import com.example.ui.components.starkEntrance
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
 import java.text.SimpleDateFormat
@@ -132,9 +136,9 @@ fun NeuralEngineScreen(
     }
     val stageColor = when {
         neuralState.autoGuardPausedByUser -> colors.taupe
-        neuralState.maturityStage == NeuralMaturityStage.READY -> colors.sage
+        neuralState.maturityStage == NeuralMaturityStage.READY -> colors.sageInk
         neuralState.maturityStage == NeuralMaturityStage.CALIBRATING -> colors.copper
-        else -> colors.lavender
+        else -> colors.lavenderInk
     }
 
     val isActivelyLearning = neuralState.isTraining || neuralState.isBootstrapping
@@ -169,7 +173,7 @@ fun NeuralEngineScreen(
             item {
                 AccessTopBar(
                     title = "Neural",
-                    subtitle = "ON-DEVICE • ${neuralState.eventCount} SIGNALS",
+                    subtitle = "V3 MULTI-HEAD • ${neuralState.eventCount} SIGNALS",
                     trailing = {
                         AccessSecondaryPillButton(
                             text = "Check-In",
@@ -192,8 +196,8 @@ fun NeuralEngineScreen(
                     HourLiveStatus.OUT_OF_PATTERN_SURGE,
                     HourLiveStatus.ACTIVE_HOUR_SURGE -> colors.terracotta
                     HourLiveStatus.IN_PATTERN -> colors.copper
-                    HourLiveStatus.BELOW_PATTERN -> colors.sage
-                    HourLiveStatus.CALIBRATING -> colors.lavender
+                    HourLiveStatus.BELOW_PATTERN -> colors.sageInk
+                    HourLiveStatus.CALIBRATING -> colors.lavenderInk
                 }
                 val statusPillText = when (neuralState.currentHourStatus) {
                     HourLiveStatus.CALIBRATING -> "CALIBRATING • DAY ${neuralState.activeDaysObserved.coerceAtLeast(0)}/2"
@@ -214,104 +218,100 @@ fun NeuralEngineScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
+                        .padding(top = 2.dp)
+                        .starkEntrance(0),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "NOW ($currentHourLabel) • URGE LEVEL",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${neuralState.currentRiskPercent}%",
-                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 62.sp),
-                        color = riskColor,
-                        modifier = Modifier.testTag("neural_hero_risk")
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // Numerical comparison: Learned hourly base vs live current-hour input
                     val baseRateText = PatternHourlyEngine.formatRate(neuralState.currentBaseCount)
                     val liveCount = neuralState.currentLiveCount
                     val deltaPct = neuralState.currentLiveDeltaPercent
                     val liveUnit = if (liveCount == 1) "urge" else "urges"
-                    Text(
-                        text = "Base $baseRateText/hr (${neuralState.currentBaselinePercent}%) • This hour: $liveCount $liveUnit (+${deltaPct}%)",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.espresso,
-                        modifier = Modifier.testTag("neural_hero_numerical_summary")
+
+                    NeuralTelemetryHorizonHero(
+                        riskPercent = neuralState.currentRiskPercent,
+                        thresholdFraction = neuralState.sensitivityThreshold,
+                        accentColor = riskColor,
+                        hourLabel = currentHourLabel,
+                        baseSummaryText = "Base $baseRateText/hr (${neuralState.currentBaselinePercent}%) • Now: $liveCount $liveUnit (+${deltaPct}%)",
+                        isCalibrating = isActivelyLearning,
+                        modifier = Modifier.testTag("neural_hero_risk")
                     )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Semantic HourLiveStatus badge
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(statusColor.copy(alpha = 0.14f))
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                            .testTag("neural_hour_status_pill")
-                    ) {
-                        Text(
-                            text = statusPillText,
-                            style = AccessMonoStyles.TelemetrySmall,
-                            color = statusColor
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.card)
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                            .testTag("neural_auto_context_pill")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (neuralState.liveContext.isCharging) {
-                                    Icons.Rounded.BatteryChargingFull
-                                } else {
-                                    Icons.Rounded.Sensors
-                                },
-                                contentDescription = "Auto-detected behavioral context",
-                                tint = colors.lavender,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = buildString {
-                                    append(neuralState.activeContextState.label)
-                                    if (neuralState.liveContext.isCharging &&
-                                        neuralState.activeContextState != NeuralContextState.LATE_NIGHT_CHARGING
-                                    ) {
-                                        append(" • Charging")
-                                    }
-                                },
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = colors.espresso
-                            )
-                        }
-                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    // Semantic HourLiveStatus + Context badge side-by-side cleanly
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(statusColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("neural_hour_status_pill")
+                        ) {
+                            Text(
+                                text = statusPillText,
+                                style = AccessMonoStyles.TelemetrySmall,
+                                color = statusColor
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.card)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("neural_auto_context_pill")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (neuralState.liveContext.isCharging) {
+                                        Icons.Rounded.BatteryChargingFull
+                                    } else {
+                                        Icons.Rounded.Sensors
+                                    },
+                                    contentDescription = "Auto-detected behavioral context",
+                                    tint = colors.lavenderInk,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(neuralState.activeContextState.shortLabel)
+                                        if (neuralState.liveContext.isCharging &&
+                                            neuralState.activeContextState != NeuralContextState.LATE_NIGHT_CHARGING
+                                        ) {
+                                            append(" • Charging")
+                                        }
+                                    },
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = colors.espresso,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.alpha(if (isActivelyLearning) learningPulseAlpha else 1f)
                     ) {
                         StatusDotLabel(
                             label = neuralState.autonomousStatusLabel,
-                            dotColor = stageColor
+                            dotColor = stageColor,
+                            pulsing = !neuralState.autoGuardPausedByUser
                         )
                         Text("•", color = colors.stone)
                         Text(
-                            text = neuralState.interventionMode,
+                            text = if (!neuralState.autoGuardPausedByUser) "Auto-Guard On" else "Paused",
                             style = AccessMonoStyles.TelemetrySmall,
                             color = if (!neuralState.autoGuardPausedByUser) {
                                 colors.terracotta
@@ -321,7 +321,7 @@ fun NeuralEngineScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     val tabs = NeuralSectionTab.entries
                     AccessSegmentedControl(
@@ -392,7 +392,11 @@ fun NeuralEngineScreen(
                 NeuralSectionTab.LOG -> {
                     if (neuralState.recentEvents.isEmpty()) {
                         item {
-                            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                            BentoCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .starkEntrance(1)
+            ) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -470,7 +474,7 @@ private fun UsageBootstrapCalloutCard(
                 Icon(
                     imageVector = Icons.Rounded.QueryStats,
                     contentDescription = "Instant 7-day calibration",
-                    tint = colors.lavender,
+                    tint = colors.lavenderInk,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -749,8 +753,12 @@ private fun UnifiedGuardContextCard(
     )
 
     BentoCard(
-        modifier = Modifier.fillMaxWidth(),
-        showDotMatrix = neuralState.isEffectivelyArmed
+        modifier = Modifier
+            .fillMaxWidth()
+            .starkEntrance(2),
+        showDotMatrix = neuralState.isEffectivelyArmed,
+        showCornerBrackets = true,
+        activeSheen = neuralState.isEffectivelyArmed
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -805,15 +813,41 @@ private fun UnifiedGuardContextCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        LinearProgressIndicator(
-            progress = { animatedProgress },
-            color = stageColor,
+        SegmentedGaugeBar(
+            progress = animatedProgress,
+            activeColor = stageColor,
             trackColor = colors.softSurface,
+            segments = 24,
+            height = 7.dp,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(999.dp))
-        )
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                "AUC 0.915 OOD" to colors.lavenderInk,
+                "PRE-SPIKE GUARD" to colors.terracotta,
+                "EARNED BREAK READY" to colors.sageInk
+            ).forEach { (chipLabel, chipTint) ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(chipTint.copy(alpha = 0.12f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = chipLabel,
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = chipTint
+                    )
+                }
+            }
+        }
 
         if (neuralState.liveContext.signalBadges.isNotEmpty()) {
             Spacer(modifier = Modifier.height(14.dp))
@@ -947,7 +981,7 @@ private fun EmergingSurgesCard(surges: List<EmergingSurgeItem>) {
             Text(
                 text = "${surges.size} TRACKED",
                 style = AccessMonoStyles.TelemetrySmall,
-                color = if (surges.isNotEmpty()) colors.terracotta else colors.sage
+                color = if (surges.isNotEmpty()) colors.terracotta else colors.sageInk
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -1012,7 +1046,7 @@ private fun LearnedInsightsCard(
             Icon(
                 imageVector = Icons.Rounded.AutoAwesome,
                 contentDescription = "Auto-discovered patterns",
-                tint = colors.lavender,
+                tint = colors.lavenderInk,
                 modifier = Modifier.size(17.dp)
             )
             Text(
@@ -1043,7 +1077,7 @@ private fun LearnedInsightsCard(
                         Text(
                             text = "${attr.featureName} ${if (isIncrease) "+" else "-"}${attr.deltaPercent.roundToInt()}%",
                             style = AccessMonoStyles.TelemetrySmall,
-                            color = if (isIncrease) colors.terracotta else colors.sage
+                            color = if (isIncrease) colors.terracotta else colors.sageInk
                         )
                     }
                 }
@@ -1226,7 +1260,7 @@ private fun UrgeEventRow(
     val sourceEnum = NeuralEventSource.entries.firstOrNull { it.name == event.source }
         ?: NeuralEventSource.AUTO_BACKGROUND
     val triggerEnum = NeuralTrigger.entries.firstOrNull { it.name == event.trigger }
-    val badgeColor = if (outcomeEnum.isPositiveUrge) colors.terracotta else colors.sage
+    val badgeColor = if (outcomeEnum.isPositiveUrge) colors.terracotta else colors.sageInk
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -1280,9 +1314,9 @@ private fun UrgeEventRow(
                         val patternBadge: Pair<String, Color>? = when (event.patternStatus) {
                             HourLiveStatus.OUT_OF_PATTERN_SURGE.name -> "SURGE" to colors.terracotta
                             HourLiveStatus.ACTIVE_HOUR_SURGE.name -> "ACTIVE SURGE" to colors.terracotta
-                            HourLiveStatus.IN_PATTERN.name -> "IN PATTERN" to colors.lavender
-                            HourLiveStatus.CALIBRATING.name -> "CALIBRATING" to colors.lavender
-                            "DEDUP_MERGED" -> "MERGED 5M" to colors.sage
+                            HourLiveStatus.IN_PATTERN.name -> "IN PATTERN" to colors.lavenderInk
+                            HourLiveStatus.CALIBRATING.name -> "CALIBRATING" to colors.lavenderInk
+                            "DEDUP_MERGED" -> "MERGED 5M" to colors.sageInk
                             else -> if (event.isOutOfPattern) "SURGE" to colors.terracotta else null
                         }
                         if (patternBadge != null) {
@@ -1309,7 +1343,7 @@ private fun UrgeEventRow(
                         text = "${timeFmt.format(Date(event.timestampMs))} • ${contextEnum.shortLabel} • ${sourceEnum.label}$moodSuffix",
                         style = AccessMonoStyles.TelemetrySmall,
                         color = colors.taupe,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

@@ -308,7 +308,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                     mapOf(
                         "userId" to uid,
                         "entryType" to safeEntryType,
-                        "deltaMinutes" to entry.deltaMinutes.coerceIn(-480, 480),
+                        "deltaMinutes" to entry.deltaMinutes.coerceIn(-10000, 10000),
                         "note" to entry.note.ifBlank { "Vault update" }.take(200),
                         "eventEpochMs" to entry.eventEpochMs.coerceAtLeast(0L),
                         "createdAt" to FieldValue.serverTimestamp()

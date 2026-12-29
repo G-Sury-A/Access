@@ -68,8 +68,11 @@ import com.example.ui.components.AccessSecondaryPillButton
 import com.example.ui.components.AccessTopBar
 import com.example.ui.components.CurvedRadialDialOverlay
 import com.example.ui.components.PlatformBrandIcon
+import com.example.ui.components.PulsingStatusBeacon
 import com.example.ui.components.SculpturalAppEmblem
+import com.example.ui.components.SegmentedGaugeBar
 import com.example.ui.components.SettingsGearButton
+import com.example.ui.components.starkEntrance
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
@@ -161,8 +164,11 @@ fun ShieldControlScreen(
                         BentoCard(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .starkEntrance(0)
                                 .testTag("active_focus_lockdown_card"),
-                            showDotMatrix = true
+                            showDotMatrix = true,
+                            showCornerBrackets = true,
+                            activeSheen = true
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -170,11 +176,20 @@ fun ShieldControlScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "FOCUS LOCKDOWN ACTIVE",
-                                        style = AccessMonoStyles.TelemetrySmall,
-                                        color = colors.terracotta
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        PulsingStatusBeacon(
+                                            color = colors.terracotta,
+                                            size = 6.dp
+                                        )
+                                        Text(
+                                            text = "FOCUS LOCKDOWN ACTIVE",
+                                            style = AccessMonoStyles.TelemetrySmall,
+                                            color = colors.terracotta
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = formatCountdownClock(remainingSec),
@@ -192,14 +207,13 @@ fun ShieldControlScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(10.dp))
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                color = colors.terracotta,
+                            SegmentedGaugeBar(
+                                progress = progress,
+                                activeColor = colors.terracotta,
                                 trackColor = colors.softSurface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                segments = 24,
+                                height = 6.dp,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -217,19 +231,31 @@ fun ShieldControlScreen(
                         BentoCard(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .starkEntrance(0)
                                 .testTag("shield_strict_day_card"),
-                            showDotMatrix = true
+                            showDotMatrix = true,
+                            showCornerBrackets = true,
+                            activeSheen = true
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "STRICT • ${period?.label?.uppercase() ?: "ACTIVE"}",
-                                    style = AccessMonoStyles.TelemetrySmall,
-                                    color = colors.terracotta
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    PulsingStatusBeacon(
+                                        color = colors.terracotta,
+                                        size = 6.dp
+                                    )
+                                    Text(
+                                        text = "STRICT • ${period?.label?.uppercase() ?: "ACTIVE"}",
+                                        style = AccessMonoStyles.TelemetrySmall,
+                                        color = colors.terracotta
+                                    )
+                                }
                                 Text(
                                     text = "${formatCountdownClock(state.strictDayRemainingSeconds.toLong())} LEFT",
                                     style = AccessMonoStyles.TelemetrySmall,
@@ -237,14 +263,13 @@ fun ShieldControlScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { usedRatio },
-                                color = colors.terracotta,
+                            SegmentedGaugeBar(
+                                progress = usedRatio,
+                                activeColor = colors.terracotta,
                                 trackColor = colors.softSurface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                                segments = 24,
+                                height = 6.dp,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -408,8 +433,12 @@ fun ShieldControlScreen(
                 Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                     val activeLocked = activeRule.shieldEnabled && activeRule.strictLockdown
                     BentoCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        showDotMatrix = activeRule.shieldEnabled && (activeRule.strictLockdown || lockdownActive || state.isStrictDayToday)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .starkEntrance(1),
+                        showDotMatrix = false,
+                        showCornerBrackets = true,
+                        activeSheen = activeRule.shieldEnabled && (activeRule.strictLockdown || lockdownActive || state.isStrictDayToday)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -597,7 +626,7 @@ private fun MonitoredAppsScopeCard(
         Spacer(modifier = Modifier.height(6.dp))
 
         Text(
-            text = "Accessibility access is dynamically scoped to ONLY the enabled apps below, strictly for Reels, Shorts & short-form video.",
+            text = "Scoped strictly to enabled apps above — Reels, Shorts & short video only.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.taupe
         )

@@ -12,12 +12,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +66,10 @@ import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateInfo
 import kotlinx.coroutines.launch
 import com.example.ui.components.FloatingPillNavBar
+import com.example.ui.components.PulsingStatusBeacon
+import com.example.ui.components.StarkMotionSpecs
+import com.example.ui.components.hudCornerBrackets
+import com.example.ui.components.rememberReducedMotion
 import com.example.ui.screens.CloudSyncSheetContent
 import com.example.ui.screens.InsightsRewardsScreen
 import com.example.ui.screens.NeuralEngineScreen
@@ -272,9 +284,34 @@ fun AccessRootApp(
                 onCheckForUpdates = { runUpdateCheck(force = true) }
             )
         } else {
-            Crossfade(
+            val reducedMotion = rememberReducedMotion()
+            AnimatedContent(
                 targetState = currentDestination,
-                label = "access_destination_crossfade"
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(tween(120)) togetherWith fadeOut(tween(100))
+                    } else {
+                        val forward = AccessDestination.entries.indexOf(targetState) >=
+                            AccessDestination.entries.indexOf(initialState)
+                        val dir = if (forward) 1 else -1
+                        (fadeIn(tween(240, easing = StarkMotionSpecs.PrecisionEaseOut)) +
+                            slideInHorizontally(
+                                animationSpec = StarkMotionSpecs.GlideIntOffsetSpring,
+                                initialOffsetX = { fullWidth -> dir * (fullWidth / 16) }
+                            ) +
+                            scaleIn(
+                                initialScale = 0.97f,
+                                animationSpec = tween(260, easing = StarkMotionSpecs.PrecisionEaseOut)
+                            )) togetherWith
+                            (fadeOut(tween(160)) +
+                                slideOutHorizontally(
+                                    animationSpec = StarkMotionSpecs.GlideIntOffsetSpring,
+                                    targetOffsetX = { fullWidth -> -dir * (fullWidth / 22) }
+                                ) +
+                                scaleOut(targetScale = 0.985f, animationSpec = tween(160)))
+                    }
+                },
+                label = "access_destination_motion"
             ) { destination ->
                 when (destination) {
                     AccessDestination.TODAY -> TodayDashboardScreen(
@@ -339,11 +376,13 @@ fun AccessRootApp(
             )
         }
 
-        // Calm floating feedback pill at top
+        // Calm floating feedback pill at top with pulsing telemetry beacon
         AnimatedVisibility(
             visible = state.feedbackMessage != null,
-            enter = fadeIn() + slideInVertically { -it },
-            exit = fadeOut() + slideOutVertically { -it },
+            enter = fadeIn(tween(200, easing = StarkMotionSpecs.PrecisionEaseOut)) +
+                slideInVertically(animationSpec = StarkMotionSpecs.GlideIntOffsetSpring) { -it } +
+                scaleIn(initialScale = 0.94f, animationSpec = tween(220)),
+            exit = fadeOut(tween(150)) + slideOutVertically { -it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -352,14 +391,29 @@ fun AccessRootApp(
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = colors.matteBlack,
-                shadowElevation = 8.dp
-            ) {
-                Text(
-                    text = state.feedbackMessage ?: "",
-                    style = AccessMonoStyles.TelemetrySmall,
-                    color = colors.onMatteBlack,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
+                shadowElevation = 10.dp,
+                modifier = Modifier.hudCornerBrackets(
+                    color = colors.onMatteBlack.copy(alpha = 0.22f),
+                    length = 5.dp,
+                    strokeWidth = 0.75.dp,
+                    inset = 6.dp
                 )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    PulsingStatusBeacon(
+                        color = colors.terracotta,
+                        size = 6.dp
+                    )
+                    Text(
+                        text = state.feedbackMessage ?: "",
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.onMatteBlack
+                    )
+                }
             }
         }
     }

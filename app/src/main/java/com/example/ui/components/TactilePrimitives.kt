@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -411,21 +414,25 @@ fun SculpturalAppEmblem(
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            primaryGlow.copy(alpha = (if (isDark) 0.26f else 0.14f) * dimAlpha),
-                            secondaryGlow.copy(alpha = (if (isDark) 0.10f else 0.05f) * dimAlpha),
+                            primaryGlow.copy(alpha = (if (isDark) 0.34f else 0.18f) * dimAlpha),
+                            secondaryGlow.copy(alpha = (if (isDark) 0.14f else 0.06f) * dimAlpha),
                             Color.Transparent
                         ),
-                        radius = 460f
+                        radius = 480f
                     )
                 )
         )
 
-        // Subtle architectural '+' dot-matrix backdrop
-        PlusDotMatrixOverlay(
-            modifier = Modifier.fillMaxSize(),
-            color = if (isDark) WarmAlabaster.copy(alpha = 0.045f) else colors.espresso.copy(alpha = 0.05f),
-            spacingDp = 24.dp
-        )
+        // Recessed machined concentric precision target rings (replaces flat '+' wallpaper)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val baseR = size.minDimension * 0.36f
+            val ringTint = if (isDark) WarmAlabaster else colors.espresso
+            drawCircle(color = ringTint.copy(alpha = if (isDark) 0.08f else 0.06f), radius = baseR, center = c, style = Stroke(width = 0.85.dp.toPx()))
+            drawCircle(color = ringTint.copy(alpha = if (isDark) 0.05f else 0.04f), radius = baseR * 1.24f, center = c, style = Stroke(width = 0.75.dp.toPx()))
+            drawLine(color = ringTint.copy(alpha = if (isDark) 0.06f else 0.05f), start = Offset(c.x - baseR * 1.38f, c.y), end = Offset(c.x - baseR * 0.92f, c.y), strokeWidth = 0.8.dp.toPx())
+            drawLine(color = ringTint.copy(alpha = if (isDark) 0.06f else 0.05f), start = Offset(c.x + baseR * 0.92f, c.y), end = Offset(c.x + baseR * 1.38f, c.y), strokeWidth = 0.8.dp.toPx())
+        }
 
         // Nocturnal smoked basalt bottom vignette for cohesive card grounding
         if (isDark) {
@@ -567,17 +574,17 @@ fun CurvedRadialDialOverlay(
 
     val vignetteStops = if (colors.isDark) {
         arrayOf(
-            0.0f to SmokedBasaltCanvas.copy(alpha = 0.78f),
-            0.40f to Color(0xD91A1310),
-            0.74f to colors.warmBronze.copy(alpha = 0.96f),
-            1.0f to SmokedBasaltCanvas.copy(alpha = 0.99f)
+            0.0f to Color(0xEC100E0C),
+            0.40f to Color(0xF218120F),
+            0.74f to colors.warmBronze.copy(alpha = 0.98f),
+            1.0f to SmokedBasaltCanvas
         )
     } else {
         arrayOf(
-            0.0f to colors.canvas.copy(alpha = 0.35f),
-            0.36f to colors.frostedTaupe.copy(alpha = 0.90f),
-            0.70f to colors.warmBronze.copy(alpha = 0.96f),
-            1.0f to colors.espresso.copy(alpha = 0.98f)
+            0.0f to Color(0xEB221916),
+            0.40f to Color(0xF53B271F),
+            0.74f to colors.warmBronze.copy(alpha = 0.98f),
+            1.0f to colors.espresso
         )
     }
 
@@ -585,6 +592,13 @@ fun CurvedRadialDialOverlay(
     val dialActionBg = WarmAlabaster
     val dialActionFg = SmokedBasaltCanvas
 
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -594,8 +608,8 @@ fun CurvedRadialDialOverlay(
         if (isDeep || colors.isDark) {
             PlusDotMatrixOverlay(
                 modifier = Modifier.fillMaxSize(),
-                color = WarmAlabaster.copy(alpha = if (isDeep) 0.08f else 0.05f),
-                spacingDp = 22.dp
+                color = WarmAlabaster.copy(alpha = if (isDeep) 0.08f else 0.04f),
+                spacingDp = 24.dp
             )
         }
 
@@ -604,25 +618,28 @@ fun CurvedRadialDialOverlay(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 52.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = if (isDeep) "DEEP FOCUS OVERRIDE" else "INSTANT FOCUS LOCKDOWN",
                 style = AccessMonoStyles.TelemetrySmall,
-                color = overlayTextColor.copy(alpha = 0.78f)
+                color = overlayTextColor.copy(alpha = 0.78f),
+                textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = heroLabel,
                 style = MaterialTheme.typography.displayLarge.copy(fontSize = 58.sp),
-                color = overlayTextColor
+                color = overlayTextColor,
+                textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Overrides open Calendar windows • Blocks all Reels & Shorts",
                 style = MaterialTheme.typography.bodyMedium,
-                color = overlayTextColor.copy(alpha = 0.78f)
+                color = overlayTextColor.copy(alpha = 0.80f),
+                textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(10.dp))
             Box(
@@ -836,6 +853,7 @@ fun CurvedRadialDialOverlay(
             }
         }
     }
+    }
 }
 
 private fun computeArcProgress(offset: Offset, width: Float, height: Float): Float {
@@ -1033,13 +1051,20 @@ fun FloatingPillNavBar(
                 }
         ) {
             Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
-                // Spring-gliding solid terracotta active orb
+                // Spring-gliding solid terracotta active orb with crisp specular inner rim
                 Box(
                     modifier = Modifier
                         .offset(x = indicatorOffset)
                         .size(itemSize)
                         .clip(CircleShape)
                         .background(colors.terracotta)
+                        .drawBehind {
+                            drawCircle(
+                                color = Color.White.copy(alpha = if (colors.isDark) 0.24f else 0.30f),
+                                radius = (size.minDimension / 2f) - 1.dp.toPx(),
+                                style = Stroke(width = 0.85.dp.toPx())
+                            )
+                        }
                 )
 
                 Row(

@@ -73,8 +73,13 @@ import com.example.ui.components.AccessIconCircleButton
 import com.example.ui.components.AccessSecondaryPillButton
 import com.example.ui.components.AccessSegmentedControl
 import com.example.ui.components.AccessTopBar
+import com.example.ui.components.AnimatedCounterText
 import com.example.ui.components.PlatformBrandIcon
+import com.example.ui.components.PulsingStatusBeacon
+import com.example.ui.components.SegmentedGaugeBar
 import com.example.ui.components.SettingsGearButton
+import com.example.ui.components.VaultChamberCylinderHero
+import com.example.ui.components.starkEntrance
 import com.example.ui.theme.AccessMonoStyles
 import com.example.ui.theme.AccessTokens
 import com.example.viewmodel.AccessUiState
@@ -195,33 +200,22 @@ fun TimeVaultScreen(
                 )
             }
 
-            // Airy Vault Hero + Clean Action Row + 3-Segment Switcher
+            // Horizontal Dual-Chamber Vault Cylinder Hero + Clean Action Row + 3-Segment Switcher
             item {
                 val nextLot = state.nextExpiringLot
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
+                        .padding(top = 2.dp)
+                        .starkEntrance(0),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "BANKED BALANCE",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${state.userState.vaultBalanceMinutes}m",
-                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 62.sp),
-                        color = colors.espresso,
+                    VaultChamberCylinderHero(
+                        totalMinutes = state.userState.vaultBalanceMinutes,
+                        saved7dMinutes = state.expiringSavedVaultMinutes,
+                        permanentMinutes = state.permanentRewardVaultMinutes,
+                        isLockedToday = state.isStrictDayToday,
                         modifier = Modifier.testTag("vault_balance_hero")
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "${state.expiringSavedVaultMinutes}m saved (7d)  •  ${state.permanentRewardVaultMinutes}m permanent",
-                        style = AccessMonoStyles.TelemetrySmall,
-                        color = colors.taupe,
-                        modifier = Modifier.testTag("vault_fifo_breakdown")
                     )
 
                     if (nextLot != null) {
@@ -323,8 +317,11 @@ fun TimeVaultScreen(
                     // Compact Today's Allowance summary card
                     item {
                         BentoCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            showDotMatrix = state.isStrictDayToday
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .starkEntrance(1),
+                            showDotMatrix = state.isStrictDayToday,
+                            showCornerBrackets = true
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -362,14 +359,12 @@ fun TimeVaultScreen(
                                     Text(
                                         text = when {
                                             state.isStrictDayToday -> "Regular windows paused • +20m reward"
-                                            pendingBankable > 0 -> "${pendingBankable}m unused • auto-banks after 12:00 AM"
-                                            state.todayScheduledAllowanceMinutes > 0 ->
-                                                "Unused time auto-banks after 12:00 AM"
-                                            else -> "Unused scheduled time auto-banks after 12:00 AM"
+                                            pendingBankable > 0 -> "${pendingBankable}m unused • banks at 12 AM"
+                                            else -> "Unused windows auto-bank at 12 AM"
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.taupe,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -461,23 +456,32 @@ fun TimeVaultScreen(
                             BentoCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .starkEntrance(1)
                                     .testTag("vault_active_strict_day_card"),
-                                showDotMatrix = true
+                                showDotMatrix = true,
+                                showCornerBrackets = true,
+                                activeSheen = true
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "ACTIVE TODAY",
-                                        style = AccessMonoStyles.TelemetrySmall,
-                                        color = colors.terracotta
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        PulsingStatusBeacon(color = colors.terracotta, size = 6.dp)
+                                        Text(
+                                            text = "ACTIVE TODAY",
+                                            style = AccessMonoStyles.TelemetrySmall,
+                                            color = colors.terracotta
+                                        )
+                                    }
                                     Text(
                                         text = "+20M PERMANENT",
                                         style = AccessMonoStyles.TelemetrySmall,
-                                        color = colors.sage
+                                        color = colors.sageInk
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -492,14 +496,13 @@ fun TimeVaultScreen(
                                     color = colors.taupe
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
-                                LinearProgressIndicator(
-                                    progress = { usedRatio },
-                                    color = colors.terracotta,
+                                SegmentedGaugeBar(
+                                    progress = usedRatio,
+                                    activeColor = colors.terracotta,
                                     trackColor = colors.softSurface,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(999.dp))
+                                    segments = 24,
+                                    height = 7.dp,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
@@ -909,14 +912,13 @@ private fun CalendarScheduleCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        LinearProgressIndicator(
-            progress = { progress },
-            color = if (progress > 0.85f) colors.terracotta else colors.espresso,
+        SegmentedGaugeBar(
+            progress = progress,
+            activeColor = if (progress > 0.85f) colors.terracotta else colors.espresso,
             trackColor = colors.softSurface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(999.dp))
+            segments = 22,
+            height = 6.dp,
+            modifier = Modifier.fillMaxWidth()
         )
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -944,8 +946,8 @@ private fun CalendarScheduleCard(
                 style = AccessMonoStyles.TelemetrySmall,
                 color = when {
                     isStrictDayToday || (!appliesToday && isRecurring) -> colors.taupe
-                    isVault && isLiveNow -> colors.sage
-                    isSettledToday && schedule.bankedMinutes > 0 -> colors.sage
+                    isVault && isLiveNow -> colors.sageInk
+                    isSettledToday && schedule.bankedMinutes > 0 -> colors.sageInk
                     else -> colors.terracotta
                 }
             )
@@ -987,6 +989,14 @@ private fun CalendarScheduleCard(
                 contentColor = colors.espresso,
                 onClick = onOpenInCalendar,
                 testTag = "open_calendar_event_${schedule.id}"
+            )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            Text(
+                text = if (schedule.calendarEventId > 0L) "SYNCED" else "LOCAL ONLY",
+                style = AccessMonoStyles.TelemetrySmall,
+                color = colors.stone
             )
         }
     }
@@ -1044,7 +1054,7 @@ private fun VaultLedgerRow(
                     Icon(
                         imageVector = if (isWithdraw) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
                         contentDescription = entry.note,
-                        tint = if (isWithdraw) colors.terracotta else colors.sage,
+                        tint = if (isWithdraw) colors.terracotta else colors.sageInk,
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -1053,7 +1063,7 @@ private fun VaultLedgerRow(
                         text = entry.note,
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.espresso,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -1064,7 +1074,7 @@ private fun VaultLedgerRow(
                         style = AccessMonoStyles.TelemetrySmall,
                         color = when (entry.entryType) {
                             VaultEntryType.DEPOSIT_REWARD.name,
-                            VaultEntryType.DEPOSIT_STRICT_DAY.name -> colors.sage
+                            VaultEntryType.DEPOSIT_STRICT_DAY.name -> colors.sageInk
                             VaultEntryType.WITHDRAW_IMPULSE_2X.name,
                             VaultEntryType.EXPIRED_SAVINGS.name -> colors.terracotta
                             else -> colors.taupe
@@ -1084,7 +1094,7 @@ private fun VaultLedgerRow(
                 text = deltaText,
                 style = AccessMonoStyles.TelemetryMedium,
                 color = when {
-                    isDeposit -> colors.sage
+                    isDeposit -> colors.sageInk
                     isWithdraw -> colors.terracotta
                     else -> colors.espresso
                 }
