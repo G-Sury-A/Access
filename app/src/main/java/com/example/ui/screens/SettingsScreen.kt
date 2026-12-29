@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -83,6 +84,7 @@ fun SettingsScreen(
     onSelectThemeMode: (AccessThemeMode) -> Unit,
     onOpenVault: () -> Unit,
     onToggleAutoFreeze: (Boolean) -> Unit,
+    onToggleAutoPauseForPayments: (Boolean) -> Unit = {},
     onToggleSoundEffects: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
     onSetNeuralAutoGuardPaused: (Boolean) -> Unit,
@@ -230,6 +232,21 @@ fun SettingsScreen(
                         checked = state.prefs.autoFreezeEnabled,
                         testTag = "settings_auto_freeze_switch",
                         onCheckedChange = onToggleAutoFreeze
+                    )
+
+                    SettingsRowDivider()
+
+                    SettingsToggleRow(
+                        icon = Icons.Rounded.Payments,
+                        title = "Auto-Pause for Payments",
+                        subtitle = if (state.usageAccessEnabled) {
+                            "Auto-disables Shield when GPay, Paytm, BHIM or banking apps open"
+                        } else {
+                            "Needs Usage Access enabled to detect payment apps"
+                        },
+                        checked = state.prefs.autoPauseForPayments,
+                        testTag = "settings_auto_pause_payments_switch",
+                        onCheckedChange = onToggleAutoPauseForPayments
                     )
 
                     SettingsRowDivider()

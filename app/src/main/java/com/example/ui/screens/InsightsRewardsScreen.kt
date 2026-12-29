@@ -183,7 +183,7 @@ fun InsightsRewardsScreen(
 
             when (activeTab) {
                 InsightsSectionTab.CONSISTENCY -> {
-                    item {
+                    item(key = "insights_consistency_card") {
                         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                             BentoCard(
                                 modifier = Modifier
@@ -335,7 +335,7 @@ fun InsightsRewardsScreen(
                     }
 
                     // Concise Lifetime Summary Pair
-                    item {
+                    item(key = "insights_summary_pair") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -379,7 +379,7 @@ fun InsightsRewardsScreen(
 
                 InsightsSectionTab.ACHIEVEMENTS -> {
                     items(achievements, key = { it.achievement.id }) { item ->
-                        Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                        Box(modifier = Modifier.padding(horizontal = 20.dp).starkEntrance(0)) {
                             AchievementCard(
                                 item = item,
                                 onClaim = { onClaimAchievement(item.achievement) }

@@ -100,7 +100,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             stone = Color.parseColor("#5E544F"),
             terracotta = Color.parseColor("#C86D5B"),
             terracottaTint = Color.parseColor("#2AC86D5B"),
-            onTerracotta = Color.parseColor("#F3EFEA"),
+            onTerracotta = Color.parseColor("#12100E"),
             pillBg = Color.parseColor("#F3EFEA"),
             pillFg = Color.parseColor("#12100E"),
             dotMatrix = Color.parseColor("#12F3EFEA")
@@ -432,6 +432,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             rightTelemetry = focusLabel,
             titleText = "$titleText • $platformName",
             subtitleText = messageText,
+            gaugeProgress = 1f,
             showDotMatrix = true,
             onBackPressed = onTakeBreak
         )
@@ -494,6 +495,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             rightTelemetry = "${riskPercent}% URGE RISK",
             titleText = "$platformName Paused",
             subtitleText = subtitle,
+            gaugeProgress = (riskPercent / 100f).coerceIn(0.05f, 1f),
             showDotMatrix = true,
             onBackPressed = onReturnToCalm
         )
@@ -541,6 +543,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
         titleText: String,
         subtitleText: String,
         showDotMatrix: Boolean,
+        gaugeProgress: Float? = null,
         onBackPressed: () -> Unit
     ): Triple<FrameLayout, LinearLayout, ValueAnimator> {
         val root = object : FrameLayout(context) {
@@ -689,8 +692,19 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = sansTypeface
             setLineSpacing(dp(3).toFloat(), 1f)
-            setPadding(0, 0, 0, dp(18))
+            setPadding(0, 0, 0, dp(if (gaugeProgress != null) 12 else 18))
         })
+
+        // Optional precision segmented telemetry gauge (Neural risk % or Earned Break calm bar)
+        if (gaugeProgress != null) {
+            card.addView(
+                OverlaySegmentedGaugeView(context, p, gaugeProgress),
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(7)
+                ).apply { bottomMargin = dp(18) }
+            )
+        }
 
         // Clamp card width on tablets/foldables to 440dp max
         val maxCardWidth = minOf(
@@ -801,13 +815,24 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             style = Paint.Style.STROKE
             strokeWidth = 1.2f * density
         }
-        private val plusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.dotMatrix
+        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(
+                if (palette.isDark) 115 else 95,
+                Color.red(palette.terracotta),
+                Color.green(palette.terracotta),
+                Color.blue(palette.terracotta)
+            )
             style = Paint.Style.STROKE
-            strokeWidth = 1f * density
+            strokeWidth = 1.15f * density
             strokeCap = Paint.Cap.ROUND
         }
+        private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(if (palette.isDark) 10 else 8, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 1f * density
+        }
         private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val arcRect = RectF()
 
         init {
             setWillNotDraw(false)
@@ -819,7 +844,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             clipPath.reset()
             clipPath.addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW)
 
-            val glowAlpha = if (palette.isDark) 34 else 22
+            val glowAlpha = if (palette.isDark) 38 else 24
             val glowColor = Color.argb(
                 glowAlpha,
                 Color.red(palette.terracotta),
@@ -829,7 +854,7 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             glowPaint.shader = RadialGradient(
                 w * 0.22f,
                 h * 0.14f,
-                maxOf(w, 1) * 0.62f,
+                maxOf(w, 1) * 0.65f,
                 intArrayOf(glowColor, Color.TRANSPARENT),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
@@ -843,22 +868,30 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             canvas.drawRect(rect, glowPaint)
 
             if (showDotMatrix) {
-                val step = 18f * density
-                val arm = 2.4f * density
-                var y = step * 0.7f
-                while (y < height) {
-                    var x = step * 0.7f
-                    while (x < width) {
-                        canvas.drawLine(x - arm, y, x + arm, y, plusPaint)
-                        canvas.drawLine(x, y - arm, x, y + arm, plusPaint)
-                        x += step
-                    }
-                    y += step
+                // Machined subtle diagonal sapphire glass lines instead of noisy '+' wallpaper
+                val step = 16f * density
+                var x = -height.toFloat()
+                while (x < width + height) {
+                    canvas.drawLine(x, 0f, x + height * 0.55f, height.toFloat(), sheenPaint)
+                    x += step
                 }
             }
             canvas.restore()
 
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, borderPaint)
+
+            // Curved aerospace corner registration arcs hugging the 28dp rounded perimeter
+            val pad = 5.5f * density
+            val r = (cornerRadius - pad).coerceAtLeast(6f * density)
+            val d = r * 2f
+            arcRect.set(pad, pad, pad + d, pad + d)
+            canvas.drawArc(arcRect, 192f, 60f, false, arcPaint)
+            arcRect.set(width - pad - d, pad, width - pad, pad + d)
+            canvas.drawArc(arcRect, 286f, 60f, false, arcPaint)
+            arcRect.set(width - pad - d, height - pad - d, width - pad, height - pad)
+            canvas.drawArc(arcRect, 12f, 60f, false, arcPaint)
+            arcRect.set(pad, height - pad - d, pad + d, height - pad)
+            canvas.drawArc(arcRect, 106f, 60f, false, arcPaint)
 
             if (palette.isDark) {
                 canvas.drawLine(
@@ -873,7 +906,40 @@ internal class ShieldOverlayRenderer(private val context: Context) {
     }
 
     /**
-     * Minimalist tactile shield emblem with breathing terracotta concentric aura.
+     * 20-segment precision gauge view matching Compose SegmentedGaugeBar inside system overlays.
+     */
+    private class OverlaySegmentedGaugeView(
+        context: Context,
+        private val palette: OverlayPalette,
+        private val progress: Float
+    ) : View(context) {
+        private val density = context.resources.displayMetrics.density
+        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.terracotta
+            style = Paint.Style.FILL
+        }
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.softSurface
+            style = Paint.Style.FILL
+        }
+        private val segRect = RectF()
+
+        override fun onDraw(canvas: Canvas) {
+            val segments = 20
+            val gap = 2.5f * density
+            val segW = ((width - gap * (segments - 1)) / segments).coerceAtLeast(1f)
+            val filled = (progress.coerceIn(0f, 1f) * segments).toInt()
+            val cr = 1.8f * density
+            for (i in 0 until segments) {
+                val x = i * (segW + gap)
+                segRect.set(x, 0f, x + segW, height.toFloat())
+                canvas.drawRoundRect(segRect, cr, cr, if (i < filled) activePaint else trackPaint)
+            }
+        }
+    }
+
+    /**
+     * Machined tactile shield emblem with breathing concentric sonar halo and 16 precision ticks.
      */
     private class AccessShieldEmblemView(
         context: Context,
@@ -885,7 +951,19 @@ internal class ShieldOverlayRenderer(private val context: Context) {
 
         private val density = context.resources.displayMetrics.density
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f * density
+        }
+        private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(
+                90,
+                Color.red(palette.terracotta),
+                Color.green(palette.terracotta),
+                Color.blue(palette.terracotta)
+            )
+            style = Paint.Style.STROKE
+            strokeWidth = 0.9f * density
+            strokeCap = Paint.Cap.ROUND
         }
         private val innerCirclePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.softSurface
@@ -909,19 +987,33 @@ internal class ShieldOverlayRenderer(private val context: Context) {
             val cy = height / 2f
             val maxR = minOf(cx, cy)
 
-            // Breathing terracotta halo
-            val haloAlpha = (24 + (pulseProgress * 30)).toInt()
+            // Breathing concentric sonar ring
+            val haloAlpha = ((1f - pulseProgress) * 140f).toInt().coerceIn(0, 140)
             ringPaint.color = Color.argb(
                 haloAlpha,
                 Color.red(palette.terracotta),
                 Color.green(palette.terracotta),
                 Color.blue(palette.terracotta)
             )
-            val haloR = maxR * (0.86f + pulseProgress * 0.14f)
+            val haloR = maxR * (0.76f + pulseProgress * 0.22f)
             canvas.drawCircle(cx, cy, haloR, ringPaint)
 
+            // 16 fine calibrated bezel ticks around the emblem rim
+            for (i in 0 until 16) {
+                val rad = Math.toRadians(i * 22.5)
+                val rIn = maxR * (if (i % 4 == 0) 0.78f else 0.83f)
+                val rOut = maxR * 0.91f
+                canvas.drawLine(
+                    cx + (Math.cos(rad) * rIn).toFloat(),
+                    cy + (Math.sin(rad) * rIn).toFloat(),
+                    cx + (Math.cos(rad) * rOut).toFloat(),
+                    cy + (Math.sin(rad) * rOut).toFloat(),
+                    tickPaint
+                )
+            }
+
             // Inner warm circle
-            canvas.drawCircle(cx, cy, maxR * 0.74f, innerCirclePaint)
+            canvas.drawCircle(cx, cy, maxR * 0.72f, innerCirclePaint)
 
             if (!drawShieldCrest) return
 

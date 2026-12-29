@@ -41,7 +41,9 @@ import androidx.glance.text.FontFamily
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider as GlanceColorProvider
 import com.example.R
+import com.example.ui.theme.WarmAlabaster
 
 class MasterHubWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MasterHubWidget()
@@ -107,6 +109,17 @@ private fun MasterHubContent(
             dotOuterColor = canvasColors.dotOuter,
             widthPx = 300,
             heightPx = 88
+        )
+    } else {
+        null
+    }
+
+    val vaultBitmap: Bitmap? = if (isTall) {
+        AccessWidgetGraphics.renderVaultChamberBitmap(
+            saved7dMinutes = snapshot.expiringVaultMinutes,
+            permanentMinutes = snapshot.permanentVaultMinutes,
+            widthPx = 280,
+            heightPx = 56
         )
     } else {
         null
@@ -209,22 +222,24 @@ private fun MasterHubContent(
                             contentScale = ContentScale.Fit,
                             modifier = GlanceModifier.size(ringDp)
                         )
+                        val reactorInk = GlanceColorProvider(WarmAlabaster)
+                        val reactorMuted = GlanceColorProvider(WarmAlabaster.copy(alpha = 0.72f))
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = snapshot.heroAllowanceValue,
                                 style = TextStyle(
-                                    color = palette.primaryText,
-                                    fontSize = if (isTall) 20.sp else 16.sp,
+                                    color = reactorInk,
+                                    fontSize = if (isTall) (if (snapshot.heroAllowanceValue.length >= 4) 14.sp else 18.sp) else (if (snapshot.heroAllowanceValue.length >= 4) 11.5.sp else 15.sp),
                                     fontWeight = FontWeight.Bold
                                 ),
                                 maxLines = 1
                             )
                             if (isTall) {
                                 Text(
-                                    text = if (snapshot.isFocusLockdownActive) "LOCK" else "LEFT",
+                                    text = snapshot.heroAllowanceCenterLabel,
                                     style = TextStyle(
-                                        color = palette.secondaryText,
-                                        fontSize = 8.sp,
+                                        color = reactorMuted,
+                                        fontSize = 7.sp,
                                         fontFamily = FontFamily.Monospace
                                     ),
                                     maxLines = 1
@@ -383,10 +398,21 @@ private fun MasterHubContent(
                                 )
                             }
                         }
+                        if (vaultBitmap != null) {
+                            Spacer(modifier = GlanceModifier.height(4.dp))
+                            Image(
+                                provider = ImageProvider(vaultBitmap),
+                                contentDescription = "Time Vault chambers",
+                                contentScale = ContentScale.FillBounds,
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .height(if (isExtraTall) 28.dp else 22.dp)
+                            )
+                        }
                         if (isExtraTall) {
                             Spacer(modifier = GlanceModifier.height(3.dp))
                             Text(
-                                text = "${snapshot.permanentVaultMinutes}m permanent • ${snapshot.expiringVaultMinutes}m 7d",
+                                text = "${snapshot.permanentVaultMinutes}m perm • ${snapshot.expiringVaultMinutes}m 7d",
                                 style = TextStyle(
                                     color = palette.secondaryText,
                                     fontSize = 9.5.sp

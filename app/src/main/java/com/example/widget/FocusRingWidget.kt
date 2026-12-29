@@ -35,7 +35,9 @@ import androidx.glance.text.FontFamily
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider as GlanceColorProvider
 import com.example.R
+import com.example.ui.theme.WarmAlabaster
 
 class FocusRingWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = FocusRingWidget()
@@ -131,23 +133,26 @@ private fun FocusRingWidgetContent(
                         contentScale = ContentScale.Fit,
                         modifier = GlanceModifier.size(88.dp)
                     )
+                    val reactorInk = GlanceColorProvider(WarmAlabaster)
+                    val reactorMuted = GlanceColorProvider(WarmAlabaster.copy(alpha = 0.72f))
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = snapshot.heroAllowanceValue,
                             style = TextStyle(
-                                color = palette.primaryText,
-                                fontSize = 20.sp,
+                                color = reactorInk,
+                                fontSize = if (snapshot.heroAllowanceValue.length >= 4) 15.sp else 18.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             maxLines = 1
                         )
                         Text(
-                            text = if (snapshot.isFocusLockdownActive) "FOCUS" else "LEFT",
+                            text = snapshot.heroAllowanceCenterLabel,
                             style = TextStyle(
-                                color = palette.secondaryText,
-                                fontSize = 8.sp,
+                                color = reactorMuted,
+                                fontSize = 7.sp,
                                 fontFamily = FontFamily.Monospace
-                            )
+                            ),
+                            maxLines = 1
                         )
                     }
                 }
@@ -198,23 +203,26 @@ private fun FocusRingWidgetContent(
                                 contentScale = ContentScale.Fit,
                                 modifier = GlanceModifier.size(86.dp)
                             )
+                            val reactorInk = GlanceColorProvider(WarmAlabaster)
+                            val reactorMuted = GlanceColorProvider(WarmAlabaster.copy(alpha = 0.72f))
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = snapshot.heroAllowanceValue,
                                     style = TextStyle(
-                                        color = palette.primaryText,
-                                        fontSize = 18.sp,
+                                        color = reactorInk,
+                                        fontSize = if (snapshot.heroAllowanceValue.length >= 4) 13.5.sp else 17.sp,
                                         fontWeight = FontWeight.Bold
                                     ),
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = if (snapshot.isFocusLockdownActive) "LOCK" else "LEFT",
+                                    text = snapshot.heroAllowanceCenterLabel,
                                     style = TextStyle(
-                                        color = palette.secondaryText,
-                                        fontSize = 8.sp,
+                                        color = reactorMuted,
+                                        fontSize = 6.5.sp,
                                         fontFamily = FontFamily.Monospace
-                                    )
+                                    ),
+                                    maxLines = 1
                                 )
                             }
                         }

@@ -44,15 +44,24 @@ object AccessWidgetSnapshotLoader {
         val vaultBonusMinutes = AccessRepository.computeVaultBonusMinutesForDate(schedules, todayKey)
         val totalAllowance = scheduledMinutes + vaultBonusMinutes
 
-        val usedShortMins = maxOf(
-            todayRecord?.scrolledMinutes ?: 0,
-            ceil((todayRecord?.shortFormSecondsTracked ?: 0) / 60.0).toInt()
-        )
-        val remainingAllowance = (totalAllowance - usedShortMins).coerceAtLeast(0)
-
         val strictRemainingSec = (AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS - (todayRecord?.strictDayUsedSeconds ?: 0))
             .coerceIn(0, AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS)
         val strictRemainingMins = ceil(strictRemainingSec / 60.0).toInt()
+
+        val usedShortMins = if (isStrictDayToday) {
+            ceil((todayRecord?.strictDayUsedSeconds ?: 0) / 60.0).toInt()
+        } else {
+            maxOf(
+                todayRecord?.scrolledMinutes ?: 0,
+                ceil((todayRecord?.shortFormSecondsTracked ?: 0) / 60.0).toInt()
+            )
+        }
+        val effectiveTotalAllowance = if (isStrictDayToday) 15 else totalAllowance
+        val remainingAllowance = if (isStrictDayToday) {
+            strictRemainingMins
+        } else {
+            (totalAllowance - usedShortMins).coerceAtLeast(0)
+        }
 
         val focusRemainingMs = (userState.focusLockdownUntilMs - now).coerceAtLeast(0L)
         val isFocusLockdownActive = focusRemainingMs > 0L
@@ -71,7 +80,8 @@ object AccessWidgetSnapshotLoader {
             0
         }
 
-        val activeWindow = schedules.firstOrNull { sched ->
+        // Strict Days pause regular Calendar windows, so never advertise a paused window as active
+        val activeWindow = if (isStrictDayToday) null else schedules.firstOrNull { sched ->
             if (sched.daysOfWeekMask != 0) {
                 val todayInMask = CalendarScheduleBridge.isTodayIncludedInMask(sched.daysOfWeekMask, now)
                 val notSettled = sched.lastSettledDateKey != todayKey
@@ -92,7 +102,7 @@ object AccessWidgetSnapshotLoader {
         val neuralSnap = neuralDao.getModelSnapshot()
         val stage = NeuralMaturityStage.entries.firstOrNull { it.name == neuralSnap?.maturityStage }
             ?: NeuralMaturityStage.OBSERVING
-        val thresholdPct = ((neuralSnap?.effectiveThreshold ?: 0.65f) * 100f).toInt().coerceIn(25, 95)
+        val thresholdPct = ((neuralSnap?.effectiveThreshold ?: 0.72f) * 100f).toInt().coerceIn(25, 95)
 
         val (riskPct, curve, topDriver) = try {
             neuralRepo.ensureNetworkLoaded()
@@ -106,7 +116,7 @@ object AccessWidgetSnapshotLoader {
 
         AccessWidgetSnapshot(
             remainingAllowanceMinutes = remainingAllowance,
-            totalAllowanceMinutes = totalAllowance,
+            totalAllowanceMinutes = effectiveTotalAllowance,
             scrolledMinutes = usedShortMins,
             vaultBalanceMinutes = userState.vaultBalanceMinutes.coerceAtLeast(activePermanentMins + activeExpiringMins),
             permanentVaultMinutes = activePermanentMins,

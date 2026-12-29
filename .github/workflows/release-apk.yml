@@ -50,6 +50,7 @@ jobs:
       - name: Run unit tests
         run: |
           ./gradlew testDebugUnitTest \
+            --tests "com.example.service.*" \
             --tests "com.example.update.*" \
             --tests "com.example.neural.*" \
             --tests "com.example.domain.*" \

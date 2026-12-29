@@ -21,6 +21,7 @@ import androidx.glance.appwidget.provideContent
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxHeight
@@ -72,6 +73,16 @@ private fun TimeVaultWidgetContent(
     val size = LocalSize.current
     val isStrip = size.height < 105.dp
     val isWide = size.width >= 225.dp
+    val chamberBitmap = if (!isStrip) {
+        AccessWidgetGraphics.renderVaultChamberBitmap(
+            saved7dMinutes = snapshot.expiringVaultMinutes,
+            permanentMinutes = snapshot.permanentVaultMinutes,
+            widthPx = 300,
+            heightPx = 60
+        )
+    } else {
+        null
+    }
 
     GlanceTheme {
         val palette = AccessWidgetThemeResolver.resolvePalette(config)
@@ -167,6 +178,17 @@ private fun TimeVaultWidgetContent(
                         ),
                         maxLines = 1
                     )
+                    if (chamberBitmap != null) {
+                        Spacer(modifier = GlanceModifier.height(6.dp))
+                        Image(
+                            provider = ImageProvider(chamberBitmap),
+                            contentDescription = "Time Vault storage chambers",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .height(28.dp)
+                        )
+                    }
                     Spacer(modifier = GlanceModifier.defaultWeight())
                     Text(
                         text = "${snapshot.blockedToday} urges intercepted",
@@ -205,9 +227,20 @@ private fun TimeVaultWidgetContent(
                             ),
                             maxLines = 1
                         )
+                        if (chamberBitmap != null) {
+                            Spacer(modifier = GlanceModifier.height(6.dp))
+                            Image(
+                                provider = ImageProvider(chamberBitmap),
+                                contentDescription = "Time Vault storage chambers",
+                                contentScale = ContentScale.FillBounds,
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .height(30.dp)
+                            )
+                        }
                         Spacer(modifier = GlanceModifier.defaultWeight())
-                        val expiryText = if (snapshot.nextExpiryHoursLeft > 0) {
-                            "${snapshot.permanentVaultMinutes}m perm • ${snapshot.nextExpiryHoursLeft}h left"
+                        val expiryText = if (snapshot.nextExpiryLabel.isNotBlank()) {
+                            "${snapshot.permanentVaultMinutes}m perm • ${snapshot.nextExpiryLabel} left"
                         } else {
                             "${snapshot.permanentVaultMinutes}m permanent"
                         }

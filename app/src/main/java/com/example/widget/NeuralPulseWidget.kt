@@ -204,7 +204,7 @@ private fun NeuralPulseWidgetContent(
                             contentScale = ContentScale.FillBounds,
                             modifier = GlanceModifier
                                 .defaultWeight()
-                                .height(54.dp)
+                                .height(62.dp)
                         )
                     }
                 }

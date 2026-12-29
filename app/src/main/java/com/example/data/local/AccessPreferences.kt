@@ -15,6 +15,7 @@ private val Context.accessDataStore by preferencesDataStore(name = "access_prefe
 
 data class AccessPrefsSnapshot(
     val autoFreezeEnabled: Boolean = true,
+    val autoPauseForPayments: Boolean = true,
     val soundEffectsEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val lastCloudSyncMs: Long = 0L,
@@ -27,6 +28,7 @@ class AccessPreferences(private val context: Context) {
 
     private object Keys {
         val AUTO_FREEZE = booleanPreferencesKey("auto_freeze_enabled")
+        val AUTO_PAUSE_PAYMENTS = booleanPreferencesKey("auto_pause_for_payments")
         val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val LAST_CLOUD_SYNC = longPreferencesKey("last_cloud_sync_ms")
@@ -41,6 +43,7 @@ class AccessPreferences(private val context: Context) {
             ?: AccessThemeMode.SYSTEM
         AccessPrefsSnapshot(
             autoFreezeEnabled = prefs[Keys.AUTO_FREEZE] ?: true,
+            autoPauseForPayments = prefs[Keys.AUTO_PAUSE_PAYMENTS] ?: true,
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             lastCloudSyncMs = prefs[Keys.LAST_CLOUD_SYNC] ?: 0L,
@@ -60,6 +63,10 @@ class AccessPreferences(private val context: Context) {
 
     suspend fun setAutoFreezeEnabled(enabled: Boolean) {
         context.accessDataStore.edit { it[Keys.AUTO_FREEZE] = enabled }
+    }
+
+    suspend fun setAutoPauseForPayments(enabled: Boolean) {
+        context.accessDataStore.edit { it[Keys.AUTO_PAUSE_PAYMENTS] = enabled }
     }
 
     suspend fun setSoundEffectsEnabled(enabled: Boolean) {

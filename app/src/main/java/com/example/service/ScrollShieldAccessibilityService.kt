@@ -14,6 +14,9 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.provider.Settings
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -113,6 +116,12 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     private var settlingCheckRunnable: Runnable? = null
     private var foregroundMonitorJob: Job? = null
 
+    @Volatile
+    private var autoPauseForPaymentsEnabled: Boolean = true
+    private var paymentWatcherJob: Job? = null
+    private var lastPaymentPollMs: Long = 0L
+    private val paymentPauseTriggered = AtomicBoolean(false)
+
     private val sessionLock = Any()
     private var activePkg: String? = null
     private var activeScheduleId: String? = null
@@ -129,21 +138,18 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    startPaymentWatcherIfEligible()
+                }
                 Intent.ACTION_SCREEN_OFF -> {
                     currentForegroundSupportedPkg = null
+                    stopPaymentWatcher()
                     stopForegroundMonitor()
                     stopAndFlushTimer()
                     dismissOverlayOnMain(animate = false)
                 }
                 ACTION_PAYMENT_PAUSE -> {
-                    currentForegroundSupportedPkg = null
-                    stopForegroundMonitor()
-                    stopAndFlushTimer()
-                    dismissOverlayOnMain(animate = false)
-                    sendPaymentPausedResumeNotification()
-                    disableSelf()
-                    ShieldPaymentPauseTileService.requestTileRefresh(applicationContext)
-                    WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
+                    triggerPaymentPause(reasonAppLabel = null)
                 }
                 ACTION_SYNC_APP_SCOPE -> {
                     serviceScope.launch {
@@ -166,13 +172,20 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         AccessHapticEngine.init(applicationContext)
         ensureNotificationChannel()
         cancelPaymentPausedNotification()
+        paymentPauseTriggered.set(false)
 
-        // Keep theme, sound, and haptic preferences live-synced in memory so interception has 0 I/O delay.
+        // Keep theme, sound, haptic, and payment auto-pause preferences live-synced in memory.
         serviceScope.launch {
             AccessPreferences(applicationContext).prefsFlow.collect { prefs ->
                 cachedThemeMode = prefs.themeMode
                 AccessHapticEngine.enabled = prefs.hapticsEnabled
                 AccessSoundEngine.enabled = prefs.soundEffectsEnabled
+                autoPauseForPaymentsEnabled = prefs.autoPauseForPayments
+                if (prefs.autoPauseForPayments) {
+                    startPaymentWatcherIfEligible()
+                } else {
+                    stopPaymentWatcher()
+                }
             }
         }
 
@@ -190,6 +203,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
 
         if (!receiverRegistered) {
             val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+                addAction(Intent.ACTION_SCREEN_ON)
                 addAction(ACTION_PAYMENT_PAUSE)
                 addAction(ACTION_SYNC_APP_SCOPE)
             }
@@ -619,12 +633,14 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        stopPaymentWatcher()
         stopForegroundMonitor()
         stopAndFlushTimer()
         dismissOverlayOnMain(animate = false)
     }
 
     override fun onDestroy() {
+        stopPaymentWatcher()
         if (receiverRegistered) {
             try {
                 unregisterReceiver(systemReceiver)
@@ -2048,7 +2064,65 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
 
-    private fun sendPaymentPausedResumeNotification() {
+    private fun startPaymentWatcherIfEligible() {
+        if (!autoPauseForPaymentsEnabled || paymentPauseTriggered.get()) return
+        if (!UsageStatsTracker.hasUsageStatsPermission(applicationContext)) return
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (power != null && !power.isInteractive) return
+        if (paymentWatcherJob?.isActive == true) return
+
+        val watcherStartMs = System.currentTimeMillis()
+        lastPaymentPollMs = watcherStartMs
+        paymentWatcherJob = serviceScope.launch {
+            val usageManager = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return@launch
+            val reusableEvent = UsageEvents.Event()
+            while (isActive && autoPauseForPaymentsEnabled && !paymentPauseTriggered.get()) {
+                delay(PAYMENT_POLL_INTERVAL_MS)
+                val now = System.currentTimeMillis()
+                val windowStart = (lastPaymentPollMs - 150L).coerceAtLeast(watcherStartMs)
+                lastPaymentPollMs = now
+
+                val events = try {
+                    usageManager.queryEvents(windowStart, now)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(reusableEvent)
+                    val isResumed = reusableEvent.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                        @Suppress("DEPRECATION") (reusableEvent.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
+                    if (!isResumed || reusableEvent.timeStamp <= watcherStartMs) continue
+                    val pkg = reusableEvent.packageName ?: continue
+                    if (PaymentAppDetector.isPaymentOrBankApp(pkg)) {
+                        val label = PaymentAppDetector.friendlyNameFor(pkg)
+                        mainHandler.post { triggerPaymentPause(reasonAppLabel = label) }
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopPaymentWatcher() {
+        paymentWatcherJob?.cancel()
+        paymentWatcherJob = null
+    }
+
+    private fun triggerPaymentPause(reasonAppLabel: String?) {
+        if (!paymentPauseTriggered.compareAndSet(false, true)) return
+        currentForegroundSupportedPkg = null
+        stopPaymentWatcher()
+        stopForegroundMonitor()
+        stopAndFlushTimer()
+        dismissOverlayOnMain(animate = false)
+        sendPaymentPausedResumeNotification(reasonAppLabel)
+        disableSelf()
+        ShieldPaymentPauseTileService.requestTileRefresh(applicationContext)
+        WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
+    }
+
+    private fun sendPaymentPausedResumeNotification(reasonAppLabel: String? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 this,
@@ -2065,10 +2139,20 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             settingsIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val title = if (!reasonAppLabel.isNullOrBlank()) {
+            "Paused for $reasonAppLabel"
+        } else {
+            "Scroll Shield Paused for Payment"
+        }
+        val body = if (!reasonAppLabel.isNullOrBlank()) {
+            "Scroll Shield turned off automatically. Tap here to re-enable Access after paying."
+        } else {
+            "Your payment app can run freely. Tap here to re-enable Access when done."
+        }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield_tile)
-            .setContentTitle("Scroll Shield Paused for Payment")
-            .setContentText("Your payment app can run freely. Tap here to re-enable Access when done.")
+            .setContentTitle(title)
+            .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSilent(true)
             .setAutoCancel(true)
@@ -2100,6 +2184,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         private const val CONTENT_EVENT_THROTTLE_MS = 150L
         private const val SETTLING_CHECK_DELAY_MS = 220L
         private const val FOREGROUND_POLL_INTERVAL_MS = 450L
+        private const val PAYMENT_POLL_INTERVAL_MS = 350L
         private const val MAINTENANCE_INTERVAL_MS = 60_000L
         private const val NEURAL_RISK_CACHE_TTL_MS = 2L * 60_000L
         private const val NEURAL_ADVISORY_COOLDOWN_MS = 15L * 60_000L

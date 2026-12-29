@@ -91,6 +91,7 @@ import com.example.ui.theme.PureWhiteCard
 import com.example.ui.theme.RoastedEspressoCard
 import com.example.ui.theme.SmokedBasaltCanvas
 import com.example.ui.theme.SoftSage
+import com.example.ui.theme.SoftSageInk
 import com.example.ui.theme.SoftStoneSurface
 import com.example.ui.theme.TerracottaAccent
 import com.example.ui.theme.WarmAlabaster
@@ -499,13 +500,13 @@ private fun LiveWidgetPreviewStage(
     }
     val onAccent = when {
         dynamicScheme != null -> dynamicScheme.onPrimary
-        useDark -> WarmAlabaster
+        useDark -> SmokedBasaltCanvas
         else -> PureWhiteCard
     }
     val sage = when {
         dynamicScheme != null -> dynamicScheme.tertiary
         useDark -> DarkSoftSage
-        else -> SoftSage
+        else -> SoftSageInk
     }
     val pillActiveBg = when {
         dynamicScheme != null -> dynamicScheme.primary

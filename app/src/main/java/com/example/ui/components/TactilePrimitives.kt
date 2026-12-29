@@ -510,25 +510,25 @@ fun SculpturalAppEmblem(
             )
         }
 
-        // Frosted-glass veil + technical `+` grid texture when strict lockdown or focus lock is engaged
+        // Clean frosted brushed-glass seal when strict lockdown or focus lock is engaged (replaces '+' wallpaper)
         if (isLocked) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                colors.canvas.copy(alpha = 0.24f),
-                                colors.warmBronze.copy(alpha = 0.30f)
-                            )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            colors.canvas.copy(alpha = if (colors.isDark) 0.14f else 0.12f),
+                            colors.warmBronze.copy(alpha = if (colors.isDark) 0.24f else 0.18f)
                         )
                     )
-            )
-            PlusDotMatrixOverlay(
-                modifier = Modifier.fillMaxSize(),
-                color = if (colors.isDark) WarmAlabaster.copy(alpha = 0.08f) else colors.espresso.copy(alpha = 0.14f),
-                spacingDp = 20.dp
-            )
+                )
+                val stripeStep = 18.dp.toPx()
+                val stripeColor = if (colors.isDark) WarmAlabaster.copy(alpha = 0.032f) else colors.espresso.copy(alpha = 0.035f)
+                var x = -size.height
+                while (x < size.width + size.height) {
+                    drawLine(stripeColor, Offset(x, 0f), Offset(x + size.height * 0.6f, size.height), strokeWidth = 0.9.dp.toPx())
+                    x += stripeStep
+                }
+            }
         }
     }
 }
@@ -877,11 +877,11 @@ fun EdgeToEdgeDotMatrixHeatmap(
     val dayFmt = remember { SimpleDateFormat("EEE", Locale.US) }
     val keyFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
-    val columns = remember(records) {
+    val columnsData = remember(records) {
         val byKey = records.associateBy { it.dateKey }
-        (-13..0).map { offset ->
-            val cal = Calendar.getInstance()
-            cal.add(Calendar.DAY_OF_YEAR, offset)
+        val todayCal = Calendar.getInstance()
+        val recentCols = (-13..0).map { offset ->
+            val cal = (todayCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, offset) }
             val key = keyFmt.format(cal.time)
             val rec = byKey[key]
             val totalBlocked = (rec?.shortFormBlocked ?: 0) + (rec?.feedsBlocked ?: 0)
@@ -890,7 +890,38 @@ fun EdgeToEdgeDotMatrixHeatmap(
                 count = totalBlocked
             )
         }
+        val recentSum = recentCols.sumOf { it.count }
+        if (recentSum > 0) {
+            Triple(recentCols, false, recentSum)
+        } else {
+            val latestActive = records
+                .filter { (it.shortFormBlocked + it.feedsBlocked) > 0 }
+                .maxByOrNull { it.dateKey }
+            if (latestActive != null) {
+                val anchor = runCatching { keyFmt.parse(latestActive.dateKey) }.getOrNull()
+                if (anchor != null) {
+                    val anchorCal = Calendar.getInstance().apply { time = anchor }
+                    val activeCols = (-13..0).map { offset ->
+                        val cal = (anchorCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, offset) }
+                        val key = keyFmt.format(cal.time)
+                        val rec = byKey[key]
+                        val totalBlocked = (rec?.shortFormBlocked ?: 0) + (rec?.feedsBlocked ?: 0)
+                        HeatmapDayCol(
+                            label = if (offset == 0) dayFmt.format(cal.time) else dayFmt.format(cal.time),
+                            count = totalBlocked
+                        )
+                    }
+                    Triple(activeCols, true, activeCols.sumOf { it.count })
+                } else {
+                    Triple(recentCols, false, 0)
+                }
+            } else {
+                Triple(recentCols, false, 0)
+            }
+        }
     }
+    val columns = columnsData.first
+    val isLastActiveWindow = columnsData.second
     val peakValue = (columns.maxOfOrNull { it.count } ?: 0).coerceAtLeast(8)
     val topPeaks = remember(columns) {
         columns.mapIndexed { idx, col -> idx to col }
@@ -904,11 +935,12 @@ fun EdgeToEdgeDotMatrixHeatmap(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             if (topPeaks.isEmpty()) {
                 Text(
-                    text = "LIVE MATRIX • BLOCKED SCROLL VOLUME",
+                    text = "LIVE MATRIX • NO BLOCKS YET",
                     style = AccessMonoStyles.TelemetrySmall,
                     color = colors.taupe
                 )
@@ -918,11 +950,20 @@ fun EdgeToEdgeDotMatrixHeatmap(
                     color = colors.terracotta
                 )
             } else {
-                topPeaks.forEach { (_, col) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    topPeaks.forEach { (_, col) ->
+                        Text(
+                            text = "${col.label}: ${col.count}",
+                            style = AccessMonoStyles.TelemetryMedium,
+                            color = colors.espresso
+                        )
+                    }
+                }
+                if (isLastActiveWindow) {
                     Text(
-                        text = "${col.label}: ${col.count}",
-                        style = AccessMonoStyles.TelemetryMedium,
-                        color = colors.espresso
+                        text = "LAST ACTIVE 14D",
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.terracotta
                     )
                 }
             }
@@ -1025,8 +1066,18 @@ fun FloatingPillNavBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.32f to colors.canvas.copy(alpha = 0.72f),
+                        0.68f to colors.canvas.copy(alpha = 0.94f),
+                        1.0f to colors.canvas
+                    )
+                )
+            )
             .navigationBarsPadding()
-            .padding(bottom = 14.dp),
+            .padding(top = 28.dp, bottom = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(

@@ -45,7 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -244,53 +247,59 @@ fun TimeVaultScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Standardized 48dp Action Dock
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AccessSecondaryPillButton(
-                            text = when {
-                                state.isStrictDayToday -> "Locked"
-                                canUseVault -> "Use Vault"
-                                else -> "Empty"
-                            },
-                            icon = if (state.isStrictDayToday) Icons.Rounded.Lock else Icons.Rounded.PlayArrow,
-                            enabled = canUseVault,
-                            containerColor = if (canUseVault) colors.terracotta else colors.softSurface,
-                            contentColor = if (canUseVault) colors.onTerracotta else colors.taupe,
-                            onClick = {
-                                schedulerStartsInVaultMode = true
-                                sheetInlineError = null
-                                showSchedulerSheet = true
-                            },
-                            modifier = Modifier.weight(1f),
-                            testTag = "use_vault_time_button"
-                        )
+                    // Standardized 48dp Action Dock (fontScale-clamped so 3 pills never wrap/clip)
+                    val dockDensity = LocalDensity.current
+                    val clampedDockDensity = remember(dockDensity.density, dockDensity.fontScale) {
+                        Density(dockDensity.density, dockDensity.fontScale.coerceAtMost(1.06f))
+                    }
+                    CompositionLocalProvider(LocalDensity provides clampedDockDensity) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AccessSecondaryPillButton(
+                                text = when {
+                                    state.isStrictDayToday -> "Locked"
+                                    canUseVault -> "Use Vault"
+                                    else -> "Empty"
+                                },
+                                icon = if (state.isStrictDayToday) Icons.Rounded.Lock else Icons.Rounded.PlayArrow,
+                                enabled = canUseVault,
+                                containerColor = if (canUseVault) colors.terracotta else colors.softSurface,
+                                contentColor = if (canUseVault) colors.onTerracotta else colors.taupe,
+                                onClick = {
+                                    schedulerStartsInVaultMode = true
+                                    sheetInlineError = null
+                                    showSchedulerSheet = true
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "use_vault_time_button"
+                            )
 
-                        AccessSecondaryPillButton(
-                            text = "Routine",
-                            icon = Icons.Rounded.CalendarMonth,
-                            containerColor = colors.card,
-                            contentColor = colors.espresso,
-                            onClick = {
-                                schedulerStartsInVaultMode = false
-                                sheetInlineError = null
-                                showSchedulerSheet = true
-                            },
-                            modifier = Modifier.weight(1f),
-                            testTag = "add_routine_button"
-                        )
+                            AccessSecondaryPillButton(
+                                text = "Routine",
+                                icon = Icons.Rounded.CalendarMonth,
+                                containerColor = colors.card,
+                                contentColor = colors.espresso,
+                                onClick = {
+                                    schedulerStartsInVaultMode = false
+                                    sheetInlineError = null
+                                    showSchedulerSheet = true
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "add_routine_button"
+                            )
 
-                        AccessSecondaryPillButton(
-                            text = "Lock-In",
-                            icon = Icons.Rounded.Lock,
-                            containerColor = colors.matteBlack,
-                            contentColor = colors.onMatteBlack,
-                            onClick = { showStrictSheet = true },
-                            modifier = Modifier.weight(1f),
-                            testTag = "open_strict_period_button"
-                        )
+                            AccessSecondaryPillButton(
+                                text = "Lock-In",
+                                icon = Icons.Rounded.Lock,
+                                containerColor = colors.matteBlack,
+                                contentColor = colors.onMatteBlack,
+                                onClick = { showStrictSheet = true },
+                                modifier = Modifier.weight(1f),
+                                testTag = "open_strict_period_button"
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -315,7 +324,7 @@ fun TimeVaultScreen(
             when (activeTab) {
                 VaultSectionTab.WINDOWS -> {
                     // Compact Today's Allowance summary card
-                    item {
+                    item(key = "vault_allowance_card") {
                         BentoCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -509,8 +518,8 @@ fun TimeVaultScreen(
                     }
 
                     if (state.strictPeriods.isEmpty()) {
-                        item {
-                            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        item(key = "vault_empty_strict") {
+                            BentoCard(modifier = Modifier.fillMaxWidth().starkEntrance(0)) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

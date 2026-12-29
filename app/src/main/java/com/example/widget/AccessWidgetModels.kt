@@ -132,8 +132,18 @@ data class AccessWidgetSnapshot(
         get() = when {
             isFocusLockdownActive -> "${focusLockdownRemainingMinutes}m"
             isStrictDayToday -> "${strictDayRemainingMinutes}m"
-            totalAllowanceMinutes <= 0 -> "0m"
+            totalAllowanceMinutes <= 0 && scrolledMinutes == 0 -> "SAFE"
+            totalAllowanceMinutes <= 0 -> "${scrolledMinutes}m"
             else -> "${remainingAllowanceMinutes}m"
+        }
+
+    val heroAllowanceCenterLabel: String
+        get() = when {
+            isFocusLockdownActive -> "LOCK"
+            isStrictDayToday -> "STRICT"
+            totalAllowanceMinutes <= 0 && scrolledMinutes == 0 -> "SHIELDED"
+            totalAllowanceMinutes <= 0 -> "USED"
+            else -> "LEFT"
         }
 
     val heroAllowanceCaption: String
@@ -141,8 +151,20 @@ data class AccessWidgetSnapshot(
             isFocusLockdownActive -> "Focus lock active"
             isStrictDayToday -> "Strict Day left"
             activeWindowLabel != null -> activeWindowLabel
+            totalAllowanceMinutes <= 0 && scrolledMinutes == 0 -> "Reels & Shorts shielded"
             totalAllowanceMinutes <= 0 -> "No window today"
             else -> "left of ${totalAllowanceMinutes}m"
+        }
+
+    val nextExpiryLabel: String
+        get() = when {
+            nextExpiryHoursLeft <= 0 -> ""
+            nextExpiryHoursLeft >= 24 -> {
+                val days = nextExpiryHoursLeft / 24
+                val remH = nextExpiryHoursLeft % 24
+                if (remH > 0) "${days}d ${remH}h" else "${days}d"
+            }
+            else -> "${nextExpiryHoursLeft}h"
         }
 
     val shieldStatusLabel: String
@@ -156,7 +178,7 @@ data class AccessWidgetSnapshot(
 
     val neuralStageBadge: String
         get() = when {
-            neuralStage == NeuralMaturityStage.READY && neuralAutoGuardActive -> "AUTO-GUARD"
+            neuralStage == NeuralMaturityStage.READY && neuralAutoGuardActive -> "V3 GUARD"
             neuralStage == NeuralMaturityStage.READY -> "PAUSED"
             neuralStage == NeuralMaturityStage.CALIBRATING -> "CALIBRATING"
             else -> "OBSERVING"

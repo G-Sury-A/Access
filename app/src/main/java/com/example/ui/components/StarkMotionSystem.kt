@@ -34,7 +34,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -929,24 +932,30 @@ fun NeuralTelemetryHorizonHero(
             )
         }
 
-        // Centered bold tabular risk readout nestled inside the radar dome
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(top = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            AnimatedCounterText(
-                targetValue = riskPercent,
-                suffix = "%",
-                style = MaterialTheme.typography.displayLarge.copy(fontSize = 48.sp),
-                color = animatedAccent
-            )
-            Text(
-                text = "URGE LEVEL",
-                style = AccessMonoStyles.TelemetrySmall,
-                color = WarmAlabaster.copy(alpha = 0.68f)
-            )
+        // Centered bold tabular risk readout nestled inside the radar dome (fontScale clamped)
+        val radarDensity = LocalDensity.current
+        val clampedRadarDensity = remember(radarDensity.density, radarDensity.fontScale) {
+            Density(radarDensity.density, radarDensity.fontScale.coerceAtMost(1.12f))
+        }
+        CompositionLocalProvider(LocalDensity provides clampedRadarDensity) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(top = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AnimatedCounterText(
+                    targetValue = riskPercent,
+                    suffix = "%",
+                    style = MaterialTheme.typography.displayLarge.copy(fontSize = 48.sp),
+                    color = animatedAccent
+                )
+                Text(
+                    text = "URGE LEVEL",
+                    style = AccessMonoStyles.TelemetrySmall,
+                    color = WarmAlabaster.copy(alpha = 0.68f)
+                )
+            }
         }
 
         // Base numerical comparison anchored subtly along the bottom rim

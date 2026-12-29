@@ -1429,6 +1429,10 @@ class AccessRepository(
         preferences.setAutoFreezeEnabled(enabled)
     }
 
+    suspend fun setAutoPauseForPayments(enabled: Boolean) {
+        preferences.setAutoPauseForPayments(enabled)
+    }
+
     suspend fun setSoundEffectsEnabled(enabled: Boolean) {
         preferences.setSoundEffectsEnabled(enabled)
     }

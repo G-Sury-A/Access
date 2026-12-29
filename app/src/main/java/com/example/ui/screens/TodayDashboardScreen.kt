@@ -32,7 +32,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.foundation.border
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -255,32 +259,41 @@ fun TodayDashboardScreen(
                         size = 248.dp,
                         isActiveMode = state.isStrictDayToday || state.isFocusLockdownActive || activeWin != null
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = "TIME RECLAIMED",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = WarmAlabaster.copy(alpha = 0.68f)
+                        val currentDensity = LocalDensity.current
+                        val cappedDensity = remember(currentDensity.density, currentDensity.fontScale) {
+                            Density(
+                                density = currentDensity.density,
+                                fontScale = currentDensity.fontScale.coerceAtMost(1.12f)
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "${reclaimedHours}h ${reclaimedMins.toString().padStart(2, '0')}m",
-                                style = MaterialTheme.typography.displayLarge.copy(
-                                    fontSize = 34.sp,
-                                    letterSpacing = 0.4.sp
-                                ),
-                                color = WarmAlabaster,
-                                maxLines = 1,
-                                modifier = Modifier.testTag("hero_reclaimed_metric")
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "${dayRecord.recoveryScore}% calm",
-                                style = AccessMonoStyles.TelemetrySmall,
-                                color = heroAccent
-                            )
+                        }
+                        CompositionLocalProvider(LocalDensity provides cappedDensity) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "TIME RECLAIMED",
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = WarmAlabaster.copy(alpha = 0.68f)
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${reclaimedHours}h ${reclaimedMins.toString().padStart(2, '0')}m",
+                                    style = MaterialTheme.typography.displayLarge.copy(
+                                        fontSize = 34.sp,
+                                        letterSpacing = 0.4.sp
+                                    ),
+                                    color = WarmAlabaster,
+                                    maxLines = 1,
+                                    modifier = Modifier.testTag("hero_reclaimed_metric")
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "${dayRecord.recoveryScore}% calm",
+                                    style = AccessMonoStyles.TelemetrySmall,
+                                    color = heroAccent
+                                )
+                            }
                         }
                     }
 
@@ -709,20 +722,26 @@ fun BentoCard(
         }
     }
 
+    val shape = RoundedCornerShape(24.dp)
+    val borderColor = if (showDotMatrix) {
+        colors.terracotta.copy(alpha = if (colors.isDark) 0.28f else 0.22f)
+    } else {
+        colors.hairline.copy(alpha = if (colors.isDark) 0.72f else 0.55f)
+    }
     if (onClick != null) {
         Surface(
             onClick = onClick,
             interactionSource = interactionSource,
-            modifier = cardModifier,
-            shape = RoundedCornerShape(24.dp),
+            modifier = cardModifier.border(0.75.dp, borderColor, shape),
+            shape = shape,
             color = colors.card,
             shadowElevation = 0.dp,
             content = cardBody
         )
     } else {
         Surface(
-            modifier = cardModifier,
-            shape = RoundedCornerShape(24.dp),
+            modifier = cardModifier.border(0.75.dp, borderColor, shape),
+            shape = shape,
             color = colors.card,
             shadowElevation = 0.dp,
             content = cardBody

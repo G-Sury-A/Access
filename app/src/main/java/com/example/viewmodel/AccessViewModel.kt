@@ -1111,6 +1111,14 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun toggleAutoPauseForPayments(enabled: Boolean) {
+        AccessSoundEngine.playDialTick(if (enabled) 0.8f else 0.25f)
+        AccessHapticEngine.toggleSnap(engaged = enabled)
+        viewModelScope.launch {
+            repository.setAutoPauseForPayments(enabled)
+        }
+    }
+
     fun toggleSoundEffects(enabled: Boolean) {
         AccessSoundEngine.enabled = enabled
         AccessHapticEngine.toggleSnap(engaged = enabled)

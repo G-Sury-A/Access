@@ -268,6 +268,7 @@ fun AccessRootApp(
                     currentDestination = AccessDestination.VAULT
                 },
                 onToggleAutoFreeze = viewModel::toggleAutoFreeze,
+                onToggleAutoPauseForPayments = viewModel::toggleAutoPauseForPayments,
                 onToggleSoundEffects = viewModel::toggleSoundEffects,
                 onToggleHaptics = viewModel::toggleHaptics,
                 onSetNeuralAutoGuardPaused = viewModel::setNeuralAutoGuardPaused,

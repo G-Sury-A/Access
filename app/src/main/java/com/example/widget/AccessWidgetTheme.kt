@@ -23,6 +23,7 @@ import com.example.ui.theme.PureWhiteCard
 import com.example.ui.theme.RoastedEspressoCard
 import com.example.ui.theme.SmokedBasaltCanvas
 import com.example.ui.theme.SoftSage
+import com.example.ui.theme.SoftSageInk
 import com.example.ui.theme.SoftStoneSurface
 import com.example.ui.theme.TerracottaAccent
 import com.example.ui.theme.WarmAlabaster
@@ -80,11 +81,11 @@ object AccessWidgetThemeResolver {
                 primaryText = ColorProvider(day = DeepEspresso, night = WarmAlabaster),
                 secondaryText = ColorProvider(day = EarthyTaupe, night = WarmAshTaupe),
                 accent = ColorProvider(day = TerracottaAccent, night = EmberTerracotta),
-                onAccent = ColorProvider(day = PureWhiteCard, night = WarmAlabaster),
-                sage = ColorProvider(day = SoftSage, night = DarkSoftSage),
+                onAccent = ColorProvider(day = PureWhiteCard, night = SmokedBasaltCanvas),
+                sage = ColorProvider(day = SoftSageInk, night = DarkSoftSage),
                 copper = ColorProvider(day = CopperHighlight, night = DarkCopperHighlight),
                 activePillBg = ColorProvider(day = MatteBlackAnchor, night = EmberTerracotta),
-                activePillFg = ColorProvider(day = PureWhiteCard, night = WarmAlabaster),
+                activePillFg = ColorProvider(day = PureWhiteCard, night = SmokedBasaltCanvas),
                 inactivePillBg = ColorProvider(
                     day = SoftStoneSurface.copy(alpha = alphaSoft),
                     night = DarkSoftSurface.copy(alpha = alphaSoft)
@@ -100,7 +101,7 @@ object AccessWidgetThemeResolver {
                 secondaryText = GlanceColorProvider(EarthyTaupe),
                 accent = GlanceColorProvider(TerracottaAccent),
                 onAccent = GlanceColorProvider(PureWhiteCard),
-                sage = GlanceColorProvider(SoftSage),
+                sage = GlanceColorProvider(SoftSageInk),
                 copper = GlanceColorProvider(CopperHighlight),
                 activePillBg = GlanceColorProvider(MatteBlackAnchor),
                 activePillFg = GlanceColorProvider(PureWhiteCard),
@@ -115,11 +116,11 @@ object AccessWidgetThemeResolver {
                 primaryText = GlanceColorProvider(WarmAlabaster),
                 secondaryText = GlanceColorProvider(WarmAshTaupe),
                 accent = GlanceColorProvider(EmberTerracotta),
-                onAccent = GlanceColorProvider(WarmAlabaster),
+                onAccent = GlanceColorProvider(SmokedBasaltCanvas),
                 sage = GlanceColorProvider(DarkSoftSage),
                 copper = GlanceColorProvider(DarkCopperHighlight),
                 activePillBg = GlanceColorProvider(EmberTerracotta),
-                activePillFg = GlanceColorProvider(WarmAlabaster),
+                activePillFg = GlanceColorProvider(SmokedBasaltCanvas),
                 inactivePillBg = GlanceColorProvider(DarkSoftSurface.copy(alpha = alphaSoft)),
                 inactivePillFg = GlanceColorProvider(WarmAlabaster)
             )

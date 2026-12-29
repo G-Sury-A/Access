@@ -342,15 +342,17 @@ fun NeuralEngineScreen(
             when (activeTab) {
                 NeuralSectionTab.OVERVIEW -> {
                     if (!usageAccessEnabled && !neuralState.bootstrapCompleted) {
-                        item {
-                            UsageBootstrapCalloutCard(
-                                onGrantUsageAccess = { UsageStatsTracker.openUsageAccessSettings(context) }
-                            )
+                        item(key = "neural_bootstrap_card") {
+                            Box(modifier = Modifier.starkEntrance(0)) {
+                                UsageBootstrapCalloutCard(
+                                    onGrantUsageAccess = { UsageStatsTracker.openUsageAccessSettings(context) }
+                                )
+                            }
                         }
                     }
 
                     // Card 1: Interactive 24h Urge Forecast with isolated current-hour live stem
-                    item {
+                    item(key = "neural_curve_card") {
                         HourlyRiskCurveCard(
                             hourlyCurve = neuralState.hourlyRiskCurve,
                             curvePoints = neuralState.hourlyCurvePoints,
@@ -359,7 +361,7 @@ fun NeuralEngineScreen(
                     }
 
                     // Card 2: Unified Live Guard & Context Card
-                    item {
+                    item(key = "neural_guard_card") {
                         UnifiedGuardContextCard(
                             neuralState = neuralState,
                             stageColor = stageColor,
@@ -369,23 +371,31 @@ fun NeuralEngineScreen(
                 }
 
                 NeuralSectionTab.PATTERNS -> {
-                    item {
-                        TelemetrySummaryStrip(events = neuralState.recentEvents)
+                    item(key = "neural_summary_strip") {
+                        Box(modifier = Modifier.starkEntrance(0)) {
+                            TelemetrySummaryStrip(events = neuralState.recentEvents)
+                        }
                     }
 
-                    item {
-                        EmergingSurgesCard(surges = neuralState.emergingSurges)
+                    item(key = "neural_surges_card") {
+                        Box(modifier = Modifier.starkEntrance(1)) {
+                            EmergingSurgesCard(surges = neuralState.emergingSurges)
+                        }
                     }
 
-                    item {
-                        LearnedInsightsCard(
-                            insights = neuralState.insights,
-                            attributions = neuralState.featureAttributions
-                        )
+                    item(key = "neural_insights_card") {
+                        Box(modifier = Modifier.starkEntrance(2)) {
+                            LearnedInsightsCard(
+                                insights = neuralState.insights,
+                                attributions = neuralState.featureAttributions
+                            )
+                        }
                     }
 
-                    item {
-                        VulnerabilityBreakdownCard(events = neuralState.recentEvents)
+                    item(key = "neural_vuln_card") {
+                        Box(modifier = Modifier.starkEntrance(3)) {
+                            VulnerabilityBreakdownCard(events = neuralState.recentEvents)
+                        }
                     }
                 }
 
@@ -599,27 +609,58 @@ private fun HourlyRiskCurveCard(
         val gridColor = colors.stone.copy(alpha = 0.18f)
         val thresholdColor = colors.taupe.copy(alpha = 0.55f)
 
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(152.dp)
-                .pointerInput(baselineFloats) {
-                    detectTapGestures { offset ->
-                        val idx = ((offset.x / size.width.coerceAtLeast(1)) * 23f)
-                            .roundToInt()
-                            .coerceIn(0, 23)
-                        scrubToHour(idx)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // Subtle Y-axis reference labels tucked left so flat quiet days still read as an instrument
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .height(152.dp)
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("100", style = AccessMonoStyles.TelemetrySmall.copy(fontSize = 9.sp), color = colors.taupe.copy(alpha = 0.72f))
+                Text("50", style = AccessMonoStyles.TelemetrySmall.copy(fontSize = 9.sp), color = colors.taupe.copy(alpha = 0.72f))
+                Text("0%", style = AccessMonoStyles.TelemetrySmall.copy(fontSize = 9.sp), color = colors.taupe.copy(alpha = 0.72f))
+            }
+
+            // Explicit threshold pill tucked right at threshold height on the left/right
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = ((1f - threshold.coerceIn(0.15f, 0.90f)) * 124f).dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.terracotta.copy(alpha = 0.14f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "THR $thresholdPct%",
+                    style = AccessMonoStyles.TelemetrySmall.copy(fontSize = 9.sp),
+                    color = colors.terracotta
+                )
+            }
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 26.dp)
+                    .height(152.dp)
+                    .pointerInput(baselineFloats) {
+                        detectTapGestures { offset ->
+                            val idx = ((offset.x / size.width.coerceAtLeast(1)) * 23f)
+                                .roundToInt()
+                                .coerceIn(0, 23)
+                            scrubToHour(idx)
+                        }
                     }
-                }
-                .pointerInput(baselineFloats) {
-                    detectHorizontalDragGestures { change, _ ->
-                        val idx = ((change.position.x / size.width.coerceAtLeast(1)) * 23f)
-                            .roundToInt()
-                            .coerceIn(0, 23)
-                        scrubToHour(idx)
+                    .pointerInput(baselineFloats) {
+                        detectHorizontalDragGestures { change, _ ->
+                            val idx = ((change.position.x / size.width.coerceAtLeast(1)) * 23f)
+                                .roundToInt()
+                                .coerceIn(0, 23)
+                            scrubToHour(idx)
+                        }
                     }
-                }
-        ) {
+            ) {
             val w = size.width
             val h = size.height
             val topPad = 14.dp.toPx()
@@ -720,6 +761,7 @@ private fun HourlyRiskCurveCard(
             )
             drawCircle(color = markerRing, radius = 6.dp.toPx(), center = selPt)
             drawCircle(color = selDotColor, radius = 4.dp.toPx(), center = selPt)
+        }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
