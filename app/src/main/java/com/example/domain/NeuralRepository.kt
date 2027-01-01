@@ -18,6 +18,14 @@ import com.example.neural.EarnedBreakModel
 import com.example.neural.EmergingSurgeItem
 import com.example.neural.FeatureAttribution
 import com.example.neural.FeatureEncoder
+import com.example.neural.FriendVoiceComposer
+import com.example.neural.FriendVoiceHarness
+import com.example.neural.ToneBanditState
+import com.example.neural.VoiceContext
+import com.example.neural.VoiceIntensity
+import com.example.neural.VoiceMessage
+import com.example.neural.VoiceMode
+import com.example.neural.VoiceTone
 import com.example.neural.HourLiveStatus
 import com.example.neural.HourlyCurvePoint
 import com.example.neural.LiveDeviceContext
@@ -62,6 +70,10 @@ class NeuralRepository(
     private val advisorPrefs by lazy {
         appContext.getSharedPreferences("access_neural_v3_advisor", Context.MODE_PRIVATE)
     }
+    private val voiceBandit = ToneBanditState()
+    private val voiceComposer = FriendVoiceComposer(voiceBandit)
+    @Volatile
+    private var voiceBanditLoaded = false
     private val insightAnalyzer = PatternInsightAnalyzer()
     private val engineMutex = Mutex()
 
@@ -738,6 +750,24 @@ class NeuralRepository(
                     .putLong("last_earned_break_ms", nowMs)
                     .putInt("earned_breaks_count", count)
                     .apply()
+                ensureVoiceBanditLoaded()
+                val intensity = preferences.getVoiceIntensitySnapshot()
+                val voiceMsg = voiceComposer.compose(
+                    VoiceContext(
+                        mode = VoiceMode.EARNED_BREAK,
+                        contextState = liveCtx.contextState,
+                        appName = "Reels & Shorts",
+                        riskPercent = (currentUrgeRisk * 100f).toInt().coerceIn(0, 99),
+                        focusMinutes = decision.focusMinutes,
+                        hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                        intensity = intensity
+                    )
+                )
+                return@withLock decision.copy(
+                    title = voiceMsg.headline,
+                    message = voiceMsg.body,
+                    badgeText = voiceMsg.badgeTag
+                )
             }
             decision
         }
@@ -759,9 +789,94 @@ class NeuralRepository(
             )
             if (alert != null) {
                 advisorPrefs.edit().putString("last_prespike_slot", alert.dateKey).apply()
+                ensureVoiceBanditLoaded()
+                val intensity = preferences.getVoiceIntensitySnapshot()
+                val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, computeGapSinceLastUrgeMinutes(nowMs), nowMs)
+                val voiceMsg = voiceComposer.compose(
+                    VoiceContext(
+                        mode = VoiceMode.PRE_SPIKE,
+                        contextState = liveCtx.contextState,
+                        appName = "Reels & Shorts",
+                        riskPercent = alert.predictedPercent,
+                        dayLabel = alert.dayTypeLabel,
+                        minutesUntilSpike = alert.minutesUntil,
+                        intensity = intensity
+                    )
+                )
+                return@withLock alert.copy(
+                    title = voiceMsg.headline,
+                    message = voiceMsg.body
+                )
             }
             alert
         }
+    }
+
+    private fun ensureVoiceBanditLoaded() {
+        if (voiceBanditLoaded) return
+        synchronized(this) {
+            if (voiceBanditLoaded) return
+            voiceBandit.deserialize(advisorPrefs.getString("friend_voice_bandit_json", null))
+            voiceBanditLoaded = true
+        }
+    }
+
+    suspend fun composeVoiceMessage(
+        mode: VoiceMode,
+        appName: String = "Reels & Shorts",
+        riskPercent: Int = 0,
+        topDriver: String = "learned pattern",
+        focusMinutes: Int = 0,
+        rewardMinutes: Int = 0,
+        sweetSpotHit: Boolean = false
+    ): VoiceMessage = withContext(Dispatchers.IO) {
+        ensureVoiceBanditLoaded()
+        val now = System.currentTimeMillis()
+        val gapMinutes = computeGapSinceLastUrgeMinutes(now)
+        val liveCtx = DeviceContextClassifier.captureLiveContext(appContext, gapMinutes, now)
+        val userState = accessDao.getUserStateSnapshot()
+        val todayKey = AccessRepository.dateKeyForEpoch(now)
+        val todayRec = accessDao.getDailyRecord(todayKey)
+        val blocksToday = (todayRec?.shortFormBlocked ?: 0) + (todayRec?.feedsBlocked ?: 0)
+        val intensity = preferences.getVoiceIntensitySnapshot()
+        val cal = Calendar.getInstance().apply { timeInMillis = now }
+        voiceComposer.compose(
+            VoiceContext(
+                mode = mode,
+                contextState = liveCtx.contextState,
+                appName = appName,
+                riskPercent = riskPercent,
+                topDriver = topDriver,
+                focusMinutes = if (focusMinutes > 0) focusMinutes else gapMinutes.toInt().coerceAtLeast(0),
+                vaultBalanceMinutes = userState?.vaultBalanceMinutes ?: 0,
+                streakDays = userState?.currentStreak ?: 0,
+                blocksToday = blocksToday,
+                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                sweetSpotHit = sweetSpotHit,
+                rewardMinutes = rewardMinutes,
+                intensity = intensity
+            )
+        )
+    }
+
+    suspend fun recordVoiceFeedback(mode: VoiceMode, tone: VoiceTone, resisted: Boolean) =
+        withContext(Dispatchers.IO) {
+            ensureVoiceBanditLoaded()
+            voiceComposer.recordOutcome(mode, tone, resisted)
+            advisorPrefs.edit().putString("friend_voice_bandit_json", voiceBandit.serialize()).apply()
+        }
+
+    suspend fun getVoiceBanditSummary(): String = withContext(Dispatchers.IO) {
+        ensureVoiceBanditLoaded()
+        voiceComposer.summaryLine()
+    }
+
+    suspend fun setVoiceIntensity(intensity: VoiceIntensity) = withContext(Dispatchers.IO) {
+        preferences.setVoiceIntensity(intensity)
+    }
+
+    fun runVoiceHarnessReport(): FriendVoiceHarness.HarnessReport {
+        return FriendVoiceHarness.runFullSuite()
     }
 
     suspend fun generateInsights(): List<String> = withContext(Dispatchers.IO) {

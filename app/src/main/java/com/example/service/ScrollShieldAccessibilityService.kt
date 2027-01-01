@@ -39,6 +39,8 @@ import com.example.data.local.ScrollScheduleEntity
 import com.example.domain.AccessRepository
 import com.example.domain.NeuralRepository
 import com.example.neural.DeviceContextClassifier
+import com.example.neural.VoiceMessage
+import com.example.neural.VoiceMode
 import com.example.ui.theme.AccessThemeMode
 import com.example.widget.WidgetSyncCoordinator
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -135,13 +137,31 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     private var overlayWatchdogJob: Job? = null
 
     private var receiverRegistered: Boolean = false
+    private var timeTickRegistered: Boolean = false
+    private val timeTickReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_TIME_TICK && WidgetSyncCoordinator.hasAnyWidgets(applicationContext)) {
+                WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
+            }
+        }
+    }
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> {
+                    registerTimeTickIfNeeded()
                     startPaymentWatcherIfEligible()
+                    if (WidgetSyncCoordinator.hasAnyWidgets(applicationContext)) {
+                        WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    if (WidgetSyncCoordinator.hasAnyWidgets(applicationContext)) {
+                        WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
+                    }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
+                    unregisterTimeTickIfNeeded()
                     currentForegroundSupportedPkg = null
                     stopPaymentWatcher()
                     stopForegroundMonitor()
@@ -204,6 +224,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         if (!receiverRegistered) {
             val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
                 addAction(ACTION_PAYMENT_PAUSE)
                 addAction(ACTION_SYNC_APP_SCOPE)
             }
@@ -214,6 +235,10 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             receiverRegistered = true
+        }
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (power == null || power.isInteractive) {
+            registerTimeTickIfNeeded()
         }
         ShieldPaymentPauseTileService.requestTileRefresh(applicationContext)
         WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
@@ -460,10 +485,32 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                     todayKey = todayKey
                 )
                 val vaultTimeRunning = matchingSchedule?.source == ScheduleSource.TIME_VAULT.name
+                val strictPeriods = dao.getStrictPeriodsSnapshot()
+                val activeStrictPeriod = strictPeriods.firstOrNull { todayKey in it.startDateKey..it.endDateKey }
+                val userState = dao.getUserStateSnapshot()
+                val dialLockdownActive = (userState?.focusLockdownUntilMs ?: 0L) > now
+
+                val hasOpenDailyAllowance = matchingSchedule != null &&
+                    matchingSchedule.source != ScheduleSource.TIME_VAULT.name &&
+                    !dialLockdownActive &&
+                    !rule.strictLockdown &&
+                    run {
+                        val effectiveUsed = if (matchingSchedule.daysOfWeekMask != 0 &&
+                            matchingSchedule.lastActiveDateKey != todayKey
+                        ) {
+                            0
+                        } else {
+                            matchingSchedule.usedShortFormSeconds
+                        }
+                        effectiveUsed < matchingSchedule.durationMinutes * 60
+                    }
+                val hasOpenVaultAllowance = vaultTimeRunning && !dialLockdownActive
+                val isNonScheduledTimeForNeural =
+                    activeStrictPeriod == null && !hasOpenVaultAllowance && !hasOpenDailyAllowance
 
                 // PRIORITY #1 (UNCONDITIONAL TOP PRIORITY): Neural Auto-Guard ALWAYS pops up
-                // without fail on high-urge short-form sessions — EVEN IF open Vault time is running,
-                // EVEN IF a daily schedule is open, and regardless of Strict Mode posture.
+                // without fail on high-urge short-form sessions. During non-scheduled time it
+                // merges with the 2× Vault Interest picker inside ONE two-stage Stark overlay.
                 if (checkAndTriggerNeuralGuard(
                         dao = dao,
                         rule = rule,
@@ -471,14 +518,15 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                         detection = detection,
                         todayKey = todayKey,
                         now = now,
-                        vaultTimeRunning = vaultTimeRunning
+                        vaultTimeRunning = vaultTimeRunning,
+                        allowMergedVaultBorrow = isNonScheduledTimeForNeural,
+                        vaultBalance = userState?.vaultBalanceMinutes ?: 0,
+                        dialLockdownActive = dialLockdownActive
                     )
                 ) {
                     return@launch
                 }
 
-                val strictPeriods = dao.getStrictPeriodsSnapshot()
-                val activeStrictPeriod = strictPeriods.firstOrNull { todayKey in it.startDateKey..it.endDateKey }
                 if (activeStrictPeriod != null) {
                     repo.evaluateStrictDayRewards()
                     val dayRecord = dao.getDailyRecord(todayKey)
@@ -495,17 +543,19 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                     lastInterceptionMs = currentNow
 
                     recordBlockedAttempt(dao, rule, todayKey, currentNow)
+                    val strictVoiceMsg = neuralRepo.composeVoiceMessage(
+                        mode = VoiceMode.STRICT_DAY,
+                        appName = rule.displayName
+                    )
                     showStrictDayBlockedOverlayOnMain(
                         packageName = normalizedPkg,
                         platformName = rule.displayName,
                         periodLabel = activeStrictPeriod.label,
-                        isDark = resolveDarkTheme()
+                        isDark = resolveDarkTheme(),
+                        voiceMsg = strictVoiceMsg
                     )
                     return@launch
                 }
-
-                val userState = dao.getUserStateSnapshot()
-                val dialLockdownActive = (userState?.focusLockdownUntilMs ?: 0L) > now
 
                 // PRIORITY #2: Already-open TIME_VAULT time takes priority over regular Daily
                 // schedules and Impulse Borrow popups — consume it first and only send the
@@ -547,15 +597,20 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 recordBlockedAttempt(dao, rule, todayKey, currentNow)
                 val vaultBalance = userState?.vaultBalanceMinutes ?: 0
 
+                val voiceMsg = neuralRepo.composeVoiceMessage(
+                    mode = VoiceMode.IMPULSE_BORROW,
+                    appName = rule.displayName
+                )
                 showImpulseBorrowOverlayOnMain(
                     packageName = normalizedPkg,
                     platformName = rule.displayName,
                     detection = detection,
                     vaultBalance = vaultBalance,
                     dialLockdownActive = dialLockdownActive,
-                    isDark = resolveDarkTheme()
+                    isDark = resolveDarkTheme(),
+                    voiceMsg = voiceMsg
                 )
-                sendCalmInterventionNotification(rule.displayName)
+                sendCalmInterventionNotification(rule.displayName, voiceMsg)
             } finally {
                 isEvaluatingEvent.set(false)
                 val queuedPkg = pendingReevalPkg
@@ -640,6 +695,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        unregisterTimeTickIfNeeded()
         stopPaymentWatcher()
         if (receiverRegistered) {
             try {
@@ -694,7 +750,6 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 updatedAtMs = nowMs
             )
         )
-        WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
         val existingDay = dao.getDailyRecord(todayKey)
         val limit = AccessRepository.computeScheduledMinutesForDate(
             schedules = dao.getSchedulesSnapshot(),
@@ -733,6 +788,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             wasBlocked = true,
             strictModeActive = rule.strictLockdown || (dao.getUserStateSnapshot()?.strictModeEnabled == true)
         )
+        // Refresh AFTER both dailyRecord and neural event writes commit so widgets never read stale data
+        WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
     }
 
     /**
@@ -750,7 +807,10 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         detection: SurfaceDetection,
         todayKey: String,
         now: Long,
-        vaultTimeRunning: Boolean
+        vaultTimeRunning: Boolean,
+        allowMergedVaultBorrow: Boolean = false,
+        vaultBalance: Int = 0,
+        dialLockdownActive: Boolean = false
     ): Boolean {
         val neuralSnap = AccessDatabase.getInstance(applicationContext).neuralDao().getModelSnapshot()
             ?: return false
@@ -815,15 +875,49 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 recordBlockedAttempt(dao, rule, todayKey, now)
                 val topAttr = neuralRepo.getFeatureAttributions(1).firstOrNull()?.featureName
                     ?: "learned pattern"
-                showNeuralGuardOverlayOnMain(
-                    packageName = normalizedPkg,
-                    platformName = rule.displayName,
-                    detection = detection,
-                    riskPercent = riskPct,
-                    topDriver = topAttr,
-                    vaultTimeRunning = vaultTimeRunning,
-                    isDark = resolveDarkTheme()
-                )
+                if (allowMergedVaultBorrow) {
+                    val stage1Msg = neuralRepo.composeVoiceMessage(
+                        mode = VoiceMode.HIGH_URGE_NON_SCHEDULED,
+                        appName = rule.displayName,
+                        riskPercent = riskPct,
+                        topDriver = topAttr
+                    )
+                    val stage2Msg = neuralRepo.composeVoiceMessage(
+                        mode = VoiceMode.MINDFUL_OVERRIDE,
+                        appName = rule.displayName,
+                        riskPercent = riskPct,
+                        topDriver = topAttr
+                    )
+                    showMergedImpulseAndNeuralOverlayOnMain(
+                        packageName = normalizedPkg,
+                        platformName = rule.displayName,
+                        detection = detection,
+                        riskPercent = riskPct,
+                        topDriver = topAttr,
+                        vaultBalance = vaultBalance,
+                        dialLockdownActive = dialLockdownActive,
+                        isDark = resolveDarkTheme(),
+                        stage1Voice = stage1Msg,
+                        stage2Voice = stage2Msg
+                    )
+                } else {
+                    val guardMsg = neuralRepo.composeVoiceMessage(
+                        mode = if (vaultTimeRunning) VoiceMode.HIGH_URGE_VAULT_ACTIVE else VoiceMode.HIGH_URGE_NON_SCHEDULED,
+                        appName = rule.displayName,
+                        riskPercent = riskPct,
+                        topDriver = topAttr
+                    )
+                    showNeuralGuardOverlayOnMain(
+                        packageName = normalizedPkg,
+                        platformName = rule.displayName,
+                        detection = detection,
+                        riskPercent = riskPct,
+                        topDriver = topAttr,
+                        vaultTimeRunning = vaultTimeRunning,
+                        isDark = resolveDarkTheme(),
+                        voiceMsg = guardMsg
+                    )
+                }
             }
         }
         return true
@@ -835,7 +929,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         detection: SurfaceDetection,
         vaultBalance: Int,
         dialLockdownActive: Boolean,
-        isDark: Boolean
+        isDark: Boolean,
+        voiceMsg: VoiceMessage? = null
     ) {
         mainHandler.post {
             if (isOverlayShowing) return@post
@@ -847,14 +942,26 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 vaultBalance = vaultBalance,
                 dialLockdownActive = dialLockdownActive,
                 isDark = isDark,
+                customBadge = if (!dialLockdownActive) voiceMsg?.badgeTag else null,
+                customSubtitle = if (!dialLockdownActive) voiceMsg?.body else null,
                 onStayFocused = {
                     AccessHapticEngine.lockEngaged()
                     AccessSoundEngine.playShieldSnap(locked = true)
+                    voiceMsg?.let { msg ->
+                        serviceScope.launch {
+                            neuralRepo.recordVoiceFeedback(msg.mode, msg.tone, resisted = true)
+                        }
+                    }
                     dismissOverlayOnMain(animate = true) {
                         navigateBackFromShortFormWithVerify(packageName, detection)
                     }
                 },
                 onBorrowMinutes = { mins ->
+                    voiceMsg?.let { msg ->
+                        serviceScope.launch {
+                            neuralRepo.recordVoiceFeedback(msg.mode, msg.tone, resisted = false)
+                        }
+                    }
                     dismissOverlayOnMain(animate = true)
                     serviceScope.launch {
                         val res = accessRepo.borrowImpulseMinutes(
@@ -892,7 +999,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         packageName: String,
         platformName: String,
         periodLabel: String,
-        isDark: Boolean
+        isDark: Boolean,
+        voiceMsg: VoiceMessage? = null
     ) {
         mainHandler.post {
             if (isOverlayShowing) return@post
@@ -903,9 +1011,15 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 platformName = platformName,
                 periodLabel = periodLabel,
                 isDark = isDark,
+                customSubtitle = voiceMsg?.body,
                 onReturnHome = {
                     AccessHapticEngine.lockEngaged()
                     AccessSoundEngine.playShieldSnap(locked = true)
+                    voiceMsg?.let { msg ->
+                        serviceScope.launch {
+                            neuralRepo.recordVoiceFeedback(msg.mode, msg.tone, resisted = true)
+                        }
+                    }
                     dismissOverlayOnMain(animate = true) {
                         performGlobalAction(GLOBAL_ACTION_HOME)
                     }
@@ -961,7 +1075,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         riskPercent: Int,
         topDriver: String,
         vaultTimeRunning: Boolean = false,
-        isDark: Boolean
+        isDark: Boolean,
+        voiceMsg: VoiceMessage? = null
     ) {
         mainHandler.post {
             if (isOverlayShowing) return@post
@@ -974,6 +1089,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                 topDriver = topDriver,
                 vaultTimeRunning = vaultTimeRunning,
                 isDark = isDark,
+                customBadge = voiceMsg?.badgeTag,
+                customSubtitle = voiceMsg?.body,
                 onReturnToCalm = {
                     AccessHapticEngine.lockEngaged()
                     AccessSoundEngine.playShieldSnap(locked = true)
@@ -982,6 +1099,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                         navigateBackFromShortFormWithVerify(packageName, detection)
                     }
                     serviceScope.launch {
+                        voiceMsg?.let { neuralRepo.recordVoiceFeedback(it.mode, it.tone, resisted = true) }
                         neuralRepo.recordProtectionFeedback(
                             packageName = packageName,
                             displayName = platformName,
@@ -1000,12 +1118,109 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
                         }
                     }
                     serviceScope.launch {
+                        voiceMsg?.let { neuralRepo.recordVoiceFeedback(it.mode, it.tone, resisted = false) }
                         neuralRepo.recordProtectionFeedback(
                             packageName = packageName,
                             displayName = platformName,
                             dismissedAsFalseAlarm = true,
                             strictModeActive = true
                         )
+                    }
+                }
+            )
+            attachOverlayHandle(wm, handle)
+        }
+    }
+
+    private fun showMergedImpulseAndNeuralOverlayOnMain(
+        packageName: String,
+        platformName: String,
+        detection: SurfaceDetection,
+        riskPercent: Int,
+        topDriver: String,
+        vaultBalance: Int,
+        dialLockdownActive: Boolean,
+        isDark: Boolean,
+        stage1Voice: VoiceMessage? = null,
+        stage2Voice: VoiceMessage? = null
+    ) {
+        mainHandler.post {
+            if (isOverlayShowing) return@post
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+
+            var unlockedInPlace = false
+            val handle = overlayRenderer.buildMergedImpulseAndNeuralOverlay(
+                platformPackageName = packageName,
+                platformName = platformName,
+                riskPercent = riskPercent,
+                topDriver = topDriver,
+                vaultBalance = vaultBalance,
+                dialLockdownActive = dialLockdownActive,
+                isDark = isDark,
+                customBadge = stage1Voice?.badgeTag,
+                customSubtitle = stage1Voice?.body,
+                customMindfulWarning = stage2Voice?.overrideHint,
+                onGoBack = {
+                    AccessHapticEngine.lockEngaged()
+                    AccessSoundEngine.playShieldSnap(locked = true)
+                    neuralRiskCache.remove(packageName)
+                    dismissOverlayOnMain(animate = true) {
+                        navigateBackFromShortFormWithVerify(packageName, detection)
+                    }
+                    if (!unlockedInPlace) {
+                        serviceScope.launch {
+                            stage1Voice?.let { neuralRepo.recordVoiceFeedback(it.mode, it.tone, resisted = true) }
+                            neuralRepo.recordProtectionFeedback(
+                                packageName = packageName,
+                                displayName = platformName,
+                                dismissedAsFalseAlarm = false,
+                                strictModeActive = true
+                            )
+                        }
+                    }
+                },
+                onUnlockNotAnUrge = {
+                    unlockedInPlace = true
+                    // Record false-alarm override quietly while staying in the same overlay
+                    neuralRiskCache.remove(packageName)
+                    neuralOverrideUntilMs = System.currentTimeMillis() + NEURAL_OVERRIDE_COOLDOWN_MS
+                    serviceScope.launch {
+                        stage1Voice?.let { neuralRepo.recordVoiceFeedback(it.mode, it.tone, resisted = false) }
+                        neuralRepo.recordProtectionFeedback(
+                            packageName = packageName,
+                            displayName = platformName,
+                            dismissedAsFalseAlarm = true,
+                            strictModeActive = true
+                        )
+                    }
+                },
+                onBorrowMinutes = { mins ->
+                    dismissOverlayOnMain(animate = true)
+                    serviceScope.launch {
+                        val res = accessRepo.borrowImpulseMinutes(
+                            targetPackage = packageName,
+                            targetName = platformName,
+                            grantedMinutes = mins
+                        )
+                        if (res.isSuccess) {
+                            AccessHapticEngine.vaultDeposit()
+                            AccessSoundEngine.playVaultDeposit()
+                            neuralRepo.recordBackgroundVisit(
+                                packageName = packageName,
+                                displayName = platformName,
+                                durationSeconds = mins * 60,
+                                wasBlocked = false,
+                                strictModeActive = false,
+                                wasImpulseBorrow = true
+                            )
+                            res.getOrNull()?.let { sched ->
+                                startOrContinueShortFormTimer(packageName, sched.id)
+                            }
+                        } else {
+                            mainHandler.post {
+                                navigateBackFromShortFormWithVerify(packageName, detection)
+                            }
+                        }
                     }
                 }
             )
@@ -1389,8 +1604,13 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             strictDayUsedSeconds = nextStrictSec.coerceAtMost(AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS),
             scrolledMinutes = nextScrolledMins
         )
+        val prevStrictSec = existingDay?.strictDayUsedSeconds ?: 0
         dao.upsertDailyRecord(nextDay)
-        return nextStrictSec >= AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS
+        val exhausted = nextStrictSec >= AccessRepository.STRICT_DAY_ALLOWANCE_SECONDS
+        if (exhausted || (nextStrictSec / 60) != (prevStrictSec / 60)) {
+            WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
+        }
+        return exhausted
     }
 
     private suspend fun persistShortFormSeconds(scheduleId: String, deltaSeconds: Int): Boolean {
@@ -1459,9 +1679,13 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
             shortFormSecondsTracked = totalShortSec,
             scrolledMinutes = maxOf(existingDay?.scrolledMinutes ?: 0, totalShortMins)
         )
+        val prevShortSec = existingDay?.shortFormSecondsTracked ?: 0
         dao.upsertDailyRecord(nextDay)
-
-        return budgetExhausted || clockExpired || dialLockdownActive
+        val shouldStop = budgetExhausted || clockExpired || dialLockdownActive
+        if (shouldStop || (totalShortSec / 60) != (prevShortSec / 60)) {
+            WidgetSyncCoordinator.refreshAllWidgets(applicationContext)
+        }
+        return shouldStop
     }
 
     private fun findActiveScheduledWindow(
@@ -2034,7 +2258,7 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         runCatching { manager.notify(NEURAL_NOTIFICATION_ID, notification) }
     }
 
-    private fun sendCalmInterventionNotification(platformName: String) {
+    private fun sendCalmInterventionNotification(platformName: String, voiceMsg: VoiceMessage? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 this,
@@ -2053,8 +2277,8 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("$platformName paused by Access")
-            .setContentText("Outside your scroll window — borrow at 2× Vault interest or stay focused.")
+            .setContentTitle(voiceMsg?.headline ?: "$platformName paused by Access")
+            .setContentText(voiceMsg?.body ?: "Outside your scroll window — borrow at 2× Vault interest or stay focused.")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -2062,6 +2286,29 @@ class ScrollShieldAccessibilityService : AccessibilityService() {
 
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
+    }
+
+    private fun registerTimeTickIfNeeded() {
+        if (timeTickRegistered) return
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                timeTickReceiver,
+                IntentFilter(Intent.ACTION_TIME_TICK),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            timeTickRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterTimeTickIfNeeded() {
+        if (!timeTickRegistered) return
+        try {
+            unregisterReceiver(timeTickReceiver)
+        } catch (_: Exception) {
+        }
+        timeTickRegistered = false
     }
 
     private fun startPaymentWatcherIfEligible() {

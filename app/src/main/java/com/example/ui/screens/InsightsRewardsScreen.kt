@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,14 +21,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -35,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,11 +50,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.AccessAchievement
+import com.example.data.local.DailyWellbeingEntity
 import com.example.data.local.MaterialBadgeTier
+import com.example.domain.AccessRepository
 import com.example.ui.components.AccessPrimaryPillButton
 import com.example.ui.components.AccessSecondaryPillButton
 import com.example.ui.components.AccessSegmentedControl
@@ -64,8 +73,10 @@ import com.example.ui.theme.AccessTokens
 import com.example.viewmodel.AccessUiState
 import com.example.viewmodel.AchievementUiItem
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.abs
 
 private enum class InsightsSectionTab(val label: String) {
     CONSISTENCY("Consistency"),
@@ -103,6 +114,30 @@ fun InsightsRewardsScreen(
     var activeTab by rememberSaveable { mutableStateOf(InsightsSectionTab.CONSISTENCY) }
     var showFreezeForgeSheet by remember { mutableStateOf(false) }
 
+    val todayKey = remember(state.nowClockMs) { AccessRepository.dateKeyForEpoch(state.nowClockMs) }
+    var selectedHeatmapDateKey by rememberSaveable { mutableStateOf(todayKey) }
+    var heatmapWindowOffset by rememberSaveable { mutableIntStateOf(0) }
+
+    val recordsByKey = remember(state.dailyRecords) { state.dailyRecords.associateBy { it.dateKey } }
+    val selectedDayRecord = recordsByKey[selectedHeatmapDateKey]
+    val strictDateKeys = remember(state.strictPeriods) {
+        val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        buildSet {
+            state.strictPeriods.forEach { period ->
+                val startMs = runCatching { keyFmt.parse(period.startDateKey)?.time }.getOrNull() ?: return@forEach
+                val endMs = runCatching { keyFmt.parse(period.endDateKey)?.time }.getOrNull() ?: return@forEach
+                val cal = Calendar.getInstance().apply { timeInMillis = startMs }
+                var guard = 0
+                while (cal.timeInMillis <= endMs && guard < 120) {
+                    add(keyFmt.format(cal.time))
+                    cal.add(Calendar.DAY_OF_YEAR, 1)
+                    guard++
+                }
+            }
+        }
+    }
+    val isSelectedDayStrict = selectedHeatmapDateKey in strictDateKeys
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -120,7 +155,7 @@ fun InsightsRewardsScreen(
             // Unified Header
             item {
                 AccessTopBar(
-                    title = "Insights",
+                    title = "Stats",
                     subtitle = "$totalBlockedAllTime BLOCKED • ${numFmt.format(state.userState.focusPoints)} PTS",
                     modifier = Modifier.padding(horizontal = 20.dp),
                     trailing = {
@@ -154,12 +189,35 @@ fun InsightsRewardsScreen(
                 )
             }
 
-            // Borderless Edge-to-Edge Dot Matrix Heatmap owning the canvas
-            item {
+            // Borderless Dot Matrix Heatmap with Spotlight + Diamond Pointer + Laser Hairline
+            item(key = "stats_dot_matrix") {
                 EdgeToEdgeDotMatrixHeatmap(
                     records = state.dailyRecords,
+                    strictDateKeys = strictDateKeys,
+                    selectedDateKey = selectedHeatmapDateKey,
+                    onSelectDate = { key -> selectedHeatmapDateKey = key },
+                    windowOffset = heatmapWindowOffset,
+                    onWindowOffsetChange = { nextOffset ->
+                        heatmapWindowOffset = nextOffset
+                        val anchor = Calendar.getInstance().apply {
+                            add(Calendar.DAY_OF_YEAR, -(nextOffset * 14))
+                        }
+                        selectedHeatmapDateKey = AccessRepository.dateKeyForEpoch(anchor.timeInMillis)
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            // Selected-Day Telemetry Inspector Card (updates live with dot matrix selection)
+            item(key = "selected_day_inspector") {
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    SelectedDayInspectorCard(
+                        dateKey = selectedHeatmapDateKey,
+                        todayKey = todayKey,
+                        record = selectedDayRecord,
+                        isStrictDay = isSelectedDayStrict
+                    )
+                }
             }
 
             // 2-Segment Sliding Switcher: Consistency | Achievements
@@ -183,13 +241,13 @@ fun InsightsRewardsScreen(
 
             when (activeTab) {
                 InsightsSectionTab.CONSISTENCY -> {
+                    // Restored Consistency Streak Card with Focus Points integrated right inside
                     item(key = "insights_consistency_card") {
                         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                             BentoCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .starkEntrance(0),
-                                showDotMatrix = false,
                                 showCornerBrackets = true
                             ) {
                                 Row(
@@ -210,13 +268,8 @@ fun InsightsRewardsScreen(
                                             style = MaterialTheme.typography.displayMedium.copy(fontSize = 42.sp),
                                             color = colors.espresso
                                         )
-                                        val reclaimedFormatted = if (totalReclaimedMinutes >= 60) {
-                                            "${totalReclaimedMinutes / 60}h ${(totalReclaimedMinutes % 60).toString().padStart(2, '0')}m"
-                                        } else {
-                                            "${totalReclaimedMinutes}m"
-                                        }
                                         Text(
-                                            text = "Best ${state.userState.longestStreak}d • $reclaimedFormatted reclaimed",
+                                            text = "Best ${state.userState.longestStreak}d • ${formatCompactMins(totalReclaimedMinutes)} reclaimed",
                                             style = AccessMonoStyles.TelemetrySmall,
                                             color = colors.taupe
                                         )
@@ -251,7 +304,56 @@ fun InsightsRewardsScreen(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(18.dp))
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                // Integrated Focus Points & Rewards strip inside the Consistency card
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(colors.softSurface)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "FOCUS POINTS",
+                                            style = AccessMonoStyles.TelemetrySmall.copy(fontSize = 8.5.sp),
+                                            color = colors.taupe
+                                        )
+                                        Text(
+                                            text = numFmt.format(state.userState.focusPoints),
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.terracotta
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(0.75.dp)
+                                            .height(26.dp)
+                                            .background(colors.stone.copy(alpha = 0.28f))
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { activeTab = InsightsSectionTab.ACHIEVEMENTS }
+                                            .padding(start = 14.dp)
+                                    ) {
+                                        Text(
+                                            text = "REWARDS",
+                                            style = AccessMonoStyles.TelemetrySmall.copy(fontSize = 8.5.sp),
+                                            color = if (unclaimedCount > 0) colors.terracotta else colors.taupe
+                                        )
+                                        Text(
+                                            text = "$claimedCount / ${achievements.size}",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.espresso
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(16.dp))
 
                                 // Clean 7-day consistency rings ending on Today
                                 val activeDots = state.userState.currentStreak.coerceIn(1, 7)
@@ -270,8 +372,7 @@ fun InsightsRewardsScreen(
                                             Calendar.SATURDAY -> "S"
                                             else -> "S"
                                         }
-                                        val completed = daysAgo < activeDots
-                                        Triple(letter, completed, daysAgo == 0)
+                                        Triple(letter, daysAgo < activeDots, daysAgo == 0)
                                     }
                                 }
                                 Row(
@@ -334,45 +435,20 @@ fun InsightsRewardsScreen(
                         }
                     }
 
-                    // Concise Lifetime Summary Pair
-                    item(key = "insights_summary_pair") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .starkEntrance(1),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            BentoCard(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "FOCUS POINTS",
-                                    style = AccessMonoStyles.TelemetrySmall,
-                                    color = colors.taupe
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                AnimatedCounterText(
-                                    targetValue = state.userState.focusPoints,
-                                    formatter = { numFmt.format(it) },
-                                    style = MaterialTheme.typography.headlineLarge,
-                                    color = colors.espresso
-                                )
-                            }
-                            BentoCard(
-                                onClick = { activeTab = InsightsSectionTab.ACHIEVEMENTS },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = "REWARDS",
-                                    style = AccessMonoStyles.TelemetrySmall,
-                                    color = if (unclaimedCount > 0) colors.terracotta else colors.taupe
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "$claimedCount / ${achievements.size}",
-                                    style = MaterialTheme.typography.headlineLarge,
-                                    color = colors.espresso
-                                )
-                            }
+                    // 7-Day Focus Trend vs Prior 7 Days
+                    item(key = "insights_weekly_trend") {
+                        Box(modifier = Modifier.padding(horizontal = 20.dp).starkEntrance(1)) {
+                            WeeklyTrendAnalyticsCard(
+                                records = state.dailyRecords,
+                                nowClockMs = state.nowClockMs
+                            )
+                        }
+                    }
+
+                    // Behavioral Rhythm Insights (app-wise interception breakdown moved to Shield page)
+                    item(key = "insights_rhythm_summary") {
+                        Box(modifier = Modifier.padding(horizontal = 20.dp).starkEntrance(2)) {
+                            BehavioralRhythmInsightsCard(state = state)
                         }
                     }
                 }
@@ -391,7 +467,7 @@ fun InsightsRewardsScreen(
         }
     }
 
-    // Focused Streak Freeze Forge Bottom Sheet (replaces cluttered nested card!)
+    // Focused Streak Freeze Forge Bottom Sheet
     if (showFreezeForgeSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -436,11 +512,7 @@ fun InsightsRewardsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = "Focus Points",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.espresso
-                                )
+                                Text("Focus Points", style = MaterialTheme.typography.titleMedium, color = colors.espresso)
                                 Text(
                                     text = "${numFmt.format(state.userState.focusPoints)} / ${numFmt.format(ptsCost)}",
                                     style = AccessMonoStyles.TelemetrySmall,
@@ -462,11 +534,7 @@ fun InsightsRewardsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = "Time Vault Sacrifice",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.espresso
-                                )
+                                Text("Time Vault Sacrifice", style = MaterialTheme.typography.titleMedium, color = colors.espresso)
                                 Text(
                                     text = "${state.userState.vaultBalanceMinutes}m / ${vaultCost}m",
                                     style = AccessMonoStyles.TelemetrySmall,
@@ -490,6 +558,471 @@ fun InsightsRewardsScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectedDayInspectorCard(
+    dateKey: String,
+    todayKey: String,
+    record: DailyWellbeingEntity?,
+    isStrictDay: Boolean
+) {
+    val colors = AccessTokens.colors
+    val displayDate = remember(dateKey) {
+        val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val out = SimpleDateFormat("EEEE, MMM d", Locale.US)
+        runCatching { out.format(parser.parse(dateKey)!!) }.getOrDefault(dateKey).uppercase(Locale.US)
+    }
+    val shortBlocked = record?.shortFormBlocked ?: 0
+    val feedsBlocked = record?.feedsBlocked ?: 0
+    val totalBlocked = shortBlocked + feedsBlocked
+    val scrolledMins = record?.let {
+        maxOf(it.scrolledMinutes, (it.shortFormSecondsTracked + 30) / 60, (it.strictDayUsedSeconds + 30) / 60)
+    } ?: 0
+    val reclaimedMins = record?.reclaimedMinutes ?: 0
+    val urges = record?.urgeSpikes ?: 0
+    val recovery = record?.recoveryScore
+
+    BentoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("insights_selected_day_card"),
+        showDotMatrix = isStrictDay,
+        showCornerBrackets = true
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = displayDate,
+                style = AccessMonoStyles.TelemetrySmall,
+                color = colors.espresso
+            )
+            when {
+                isStrictDay -> {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.terracotta.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "STRICT DAY",
+                            style = AccessMonoStyles.TelemetrySmall,
+                            color = colors.terracotta,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                dateKey == todayKey -> {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.softSurface
+                    ) {
+                        Text(
+                            text = "TODAY",
+                            style = AccessMonoStyles.TelemetrySmall,
+                            color = colors.sageInk,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                record == null -> {
+                    Text(
+                        text = "NO DATA",
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.stone
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            InspectorMetricColumn(
+                label = "BLOCKED",
+                value = "$totalBlocked",
+                sub = "${shortBlocked}S • ${feedsBlocked}F",
+                valueColor = if (totalBlocked > 0) colors.terracotta else colors.espresso,
+                modifier = Modifier.weight(1f)
+            )
+            InspectorMetricColumn(
+                label = "SCROLLED",
+                value = formatCompactMins(scrolledMins),
+                sub = if (record?.settled == true) "Settled" else "Tracked",
+                valueColor = colors.espresso,
+                modifier = Modifier.weight(1f)
+            )
+            InspectorMetricColumn(
+                label = "RECLAIMED",
+                value = formatCompactMins(reclaimedMins),
+                sub = "$urges urges",
+                valueColor = colors.sageInk,
+                modifier = Modifier.weight(1f)
+            )
+            InspectorMetricColumn(
+                label = "RECOVERY",
+                value = if (recovery != null) "$recovery%" else "—",
+                sub = when {
+                    recovery == null -> "Unlogged"
+                    recovery >= 85 -> "Calm"
+                    recovery >= 65 -> "Steady"
+                    else -> "Elevated"
+                },
+                valueColor = when {
+                    recovery == null -> colors.stone
+                    recovery >= 85 -> colors.sageInk
+                    else -> colors.terracotta
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun InspectorMetricColumn(
+    label: String,
+    value: String,
+    sub: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    val colors = AccessTokens.colors
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            style = AccessMonoStyles.TelemetrySmall,
+            color = colors.taupe,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = valueColor,
+            maxLines = 1
+        )
+        Text(
+            text = sub,
+            style = AccessMonoStyles.TelemetrySmall,
+            color = colors.taupe,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun WeeklyTrendAnalyticsCard(
+    records: List<DailyWellbeingEntity>,
+    nowClockMs: Long
+) {
+    val colors = AccessTokens.colors
+    val stats = remember(records, nowClockMs) {
+        val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val byKey = records.associateBy { it.dateKey }
+        fun windowRecords(startDaysAgo: Int, endDaysAgo: Int): List<DailyWellbeingEntity> {
+            return (startDaysAgo downTo endDaysAgo).mapNotNull { ago ->
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = nowClockMs
+                    add(Calendar.DAY_OF_YEAR, -ago)
+                }
+                byKey[keyFmt.format(cal.time)]
+            }
+        }
+        val curr = windowRecords(6, 0)
+        val prev = windowRecords(13, 7)
+
+        val currBlocked = curr.sumOf { it.shortFormBlocked + it.feedsBlocked }
+        val prevBlocked = prev.sumOf { it.shortFormBlocked + it.feedsBlocked }
+        val currReclaimed = curr.sumOf { it.reclaimedMinutes }
+        val prevReclaimed = prev.sumOf { it.reclaimedMinutes }
+        val currAvgRecovery = if (curr.isNotEmpty()) curr.map { it.recoveryScore }.average().toInt() else 100
+        val prevAvgRecovery = if (prev.isNotEmpty()) prev.map { it.recoveryScore }.average().toInt() else currAvgRecovery
+        val calmDays = curr.count { it.recoveryScore >= 85 }
+        WeeklyTrendStats(
+            currBlocked = currBlocked,
+            blockedDelta = currBlocked - prevBlocked,
+            currReclaimed = currReclaimed,
+            reclaimedDelta = currReclaimed - prevReclaimed,
+            currAvgRecovery = currAvgRecovery,
+            recoveryDelta = currAvgRecovery - prevAvgRecovery,
+            calmDays = calmDays,
+            loggedDays = curr.size,
+            hasPrior = prev.isNotEmpty()
+        )
+    }
+
+    BentoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("insights_weekly_trend_card"),
+        showCornerBrackets = true
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "7-DAY FOCUS TREND",
+                    style = AccessMonoStyles.TelemetrySmall,
+                    color = colors.terracotta
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (stats.hasPrior) "vs prior 7 days" else "Rolling 7-day baseline",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.espresso
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = colors.softSurface
+            ) {
+                Text(
+                    text = "${stats.calmDays}/${stats.loggedDays.coerceAtLeast(1)} CALM",
+                    style = AccessMonoStyles.TelemetrySmall,
+                    color = colors.sageInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TrendDeltaTile(
+                label = "BLOCKED",
+                value = "${stats.currBlocked}",
+                deltaLabel = if (stats.hasPrior) formatSignedDelta(stats.blockedDelta, "") else "this wk",
+                positiveIsGood = false,
+                deltaValue = stats.blockedDelta,
+                hasPrior = stats.hasPrior,
+                modifier = Modifier.weight(1f)
+            )
+            TrendDeltaTile(
+                label = "RECLAIMED",
+                value = formatCompactMins(stats.currReclaimed),
+                deltaLabel = if (stats.hasPrior) formatSignedDelta(stats.reclaimedDelta, "m") else "this wk",
+                positiveIsGood = true,
+                deltaValue = stats.reclaimedDelta,
+                hasPrior = stats.hasPrior,
+                modifier = Modifier.weight(1f)
+            )
+            TrendDeltaTile(
+                label = "AVG CALM",
+                value = "${stats.currAvgRecovery}%",
+                deltaLabel = if (stats.hasPrior) formatSignedDelta(stats.recoveryDelta, "pt") else "avg",
+                positiveIsGood = true,
+                deltaValue = stats.recoveryDelta,
+                hasPrior = stats.hasPrior,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+private data class WeeklyTrendStats(
+    val currBlocked: Int,
+    val blockedDelta: Int,
+    val currReclaimed: Int,
+    val reclaimedDelta: Int,
+    val currAvgRecovery: Int,
+    val recoveryDelta: Int,
+    val calmDays: Int,
+    val loggedDays: Int,
+    val hasPrior: Boolean
+)
+
+@Composable
+private fun TrendDeltaTile(
+    label: String,
+    value: String,
+    deltaLabel: String,
+    positiveIsGood: Boolean,
+    deltaValue: Int,
+    hasPrior: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = AccessTokens.colors
+    val isGood = if (positiveIsGood) deltaValue >= 0 else deltaValue <= 0
+    val deltaColor = when {
+        !hasPrior || deltaValue == 0 -> colors.taupe
+        isGood -> colors.sageInk
+        else -> colors.terracotta
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.softSurface)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = label,
+            style = AccessMonoStyles.TelemetrySmall,
+            color = colors.taupe,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.espresso,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (hasPrior && deltaValue != 0) {
+                Icon(
+                    imageVector = if (deltaValue > 0) Icons.AutoMirrored.Rounded.TrendingUp else Icons.AutoMirrored.Rounded.TrendingDown,
+                    contentDescription = null,
+                    tint = deltaColor,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Text(
+                text = deltaLabel,
+                style = AccessMonoStyles.TelemetrySmall,
+                color = deltaColor,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun BehavioralRhythmInsightsCard(state: AccessUiState) {
+    val colors = AccessTokens.colors
+    val rhythm = remember(state.dailyRecords, state.neuralState) {
+        val dateIn = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val dateOut = SimpleDateFormat("EEE, MMM d", Locale.US)
+        fun labelFor(key: String): String =
+            runCatching { dateOut.format(dateIn.parse(key)!!) }.getOrDefault(key)
+
+        val busiest = state.dailyRecords.maxByOrNull { it.shortFormBlocked + it.feedsBlocked }
+            ?.takeIf { (it.shortFormBlocked + it.feedsBlocked) > 0 }
+        val cleanest = state.dailyRecords
+            .filter { it.reclaimedMinutes > 0 || it.shortFormBlocked + it.feedsBlocked > 0 }
+            .sortedWith(
+                compareByDescending<DailyWellbeingEntity> { it.recoveryScore }
+                    .thenByDescending { it.reclaimedMinutes }
+                    .thenBy { it.urgeSpikes }
+            )
+            .firstOrNull()
+        val peakHourPoint = state.neuralState.hourlyCurvePoints.maxByOrNull { it.displayPercent }
+        val hasRealPeak = (peakHourPoint?.displayPercent ?: 0) >= 15
+        val topDriver = state.neuralState.featureAttributions.firstOrNull()?.featureName
+        val avgUrges = if (state.dailyRecords.isNotEmpty()) {
+            state.dailyRecords.map { it.urgeSpikes }.average()
+        } else 0.0
+
+        buildList {
+            if (peakHourPoint != null) {
+                val h = peakHourPoint.hour
+                val hh = when {
+                    h == 0 -> "12 AM"
+                    h < 12 -> "$h AM"
+                    h == 12 -> "12 PM"
+                    else -> "${h - 12} PM"
+                }
+                if (hasRealPeak) {
+                    add(
+                        Triple(
+                            "PEAK URGE WINDOW",
+                            "$hh • ${peakHourPoint.displayPercent}% predicted risk",
+                            if (topDriver != null) "Primary driver: $topDriver" else "On-device Neural telemetry"
+                        )
+                    )
+                } else {
+                    add(
+                        Triple(
+                            "NEURAL BASELINE",
+                            "Quiet pattern • ${peakHourPoint.displayPercent}% peak risk",
+                            "Keep Scroll Shield active to surface real daily urge spikes"
+                        )
+                    )
+                }
+            }
+            if (cleanest != null) {
+                add(
+                    Triple(
+                        "BEST CALM DAY",
+                        "${labelFor(cleanest.dateKey)} • ${cleanest.recoveryScore}%",
+                        "${cleanest.urgeSpikes} urges • ${formatCompactMins(cleanest.reclaimedMinutes)} reclaimed"
+                    )
+                )
+            }
+            if (busiest != null) {
+                val count = busiest.shortFormBlocked + busiest.feedsBlocked
+                add(
+                    Triple(
+                        "HEAVIEST SHIELD DAY",
+                        "${labelFor(busiest.dateKey)} • $count blocked",
+                        "Average ${String.format(Locale.US, "%.1f", avgUrges)} urge spikes / logged day"
+                    )
+                )
+            }
+        }
+    }
+
+    BentoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("insights_rhythm_card")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (state.neuralState.hourlyCurvePoints.isNotEmpty()) Icons.Rounded.Psychology else Icons.Rounded.Insights,
+                contentDescription = null,
+                tint = colors.lavenderInk,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "RHYTHM & PATTERNS",
+                style = AccessMonoStyles.TelemetrySmall,
+                color = colors.lavenderInk
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (rhythm.isEmpty()) {
+            Text(
+                text = "Complete a few shielded sessions to reveal your peak urge hour, calmest days, and strongest habits.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.taupe
+            )
+        } else {
+            rhythm.forEachIndexed { idx, (eyebrow, headline, detail) ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        color = colors.stone.copy(alpha = 0.22f),
+                        thickness = 0.75.dp,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                }
+                Text(eyebrow, style = AccessMonoStyles.TelemetrySmall, color = colors.taupe)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(headline, style = MaterialTheme.typography.titleMedium, color = colors.espresso)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.taupe)
             }
         }
     }
@@ -627,4 +1160,17 @@ private fun AchievementCard(
             }
         }
     }
+}
+
+private fun formatCompactMins(minutes: Int): String {
+    return if (minutes >= 60) {
+        "${minutes / 60}h ${(minutes % 60).toString().padStart(2, '0')}m"
+    } else {
+        "${minutes}m"
+    }
+}
+
+private fun formatSignedDelta(delta: Int, suffix: String): String {
+    val sign = if (delta > 0) "+" else if (delta < 0) "−" else "±"
+    return "$sign${abs(delta)}$suffix"
 }

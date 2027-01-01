@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Cloud
@@ -97,6 +98,7 @@ fun SettingsScreen(
     updateStatusText: String = "",
     isCheckingUpdate: Boolean = false,
     onCheckForUpdates: () -> Unit = {},
+    onOpenGuide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -186,6 +188,50 @@ fun SettingsScreen(
                         },
                         testTagForIndex = { idx -> "theme_mode_${modes[idx].name.lowercase()}" }
                     )
+                }
+            }
+
+            // Quick Guide & New-User Tour
+            item {
+                BentoCard(
+                    onClick = {
+                        AccessHapticEngine.tapLight()
+                        onOpenGuide()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_quick_guide_card"),
+                    showCornerBrackets = true
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "Quick guide",
+                            tint = colors.terracotta,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Quick Guide & App Tour",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.espresso
+                            )
+                            Text(
+                                text = "Plain-English guide to Vault, Focus Lock, Strict Days & Neural",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.taupe
+                            )
+                        }
+                        Text(
+                            text = "OPEN →",
+                            style = AccessMonoStyles.TelemetrySmall,
+                            color = colors.terracotta
+                        )
+                    }
                 }
             }
 

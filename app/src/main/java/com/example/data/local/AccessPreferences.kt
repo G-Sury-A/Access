@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.neural.VoiceIntensity
 import com.example.ui.theme.AccessThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -21,7 +22,10 @@ data class AccessPrefsSnapshot(
     val lastCloudSyncMs: Long = 0L,
     val lastNeuralCloudSyncMs: Long = 0L,
     val setupBannerDismissed: Boolean = false,
-    val themeMode: AccessThemeMode = AccessThemeMode.SYSTEM
+    val themeMode: AccessThemeMode = AccessThemeMode.SYSTEM,
+    val voiceIntensity: VoiceIntensity = VoiceIntensity.FULL,
+    val onboardingCompleted: Boolean = false,
+    val prefsLoaded: Boolean = false
 )
 
 class AccessPreferences(private val context: Context) {
@@ -35,12 +39,17 @@ class AccessPreferences(private val context: Context) {
         val LAST_NEURAL_CLOUD_SYNC = longPreferencesKey("last_neural_cloud_sync_ms")
         val SETUP_DISMISSED = booleanPreferencesKey("setup_banner_dismissed")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val VOICE_INTENSITY = stringPreferencesKey("friend_voice_intensity")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
     }
 
     val prefsFlow: Flow<AccessPrefsSnapshot> = context.accessDataStore.data.map { prefs ->
         val rawTheme = prefs[Keys.THEME_MODE]
         val parsedTheme = AccessThemeMode.entries.firstOrNull { it.name == rawTheme }
             ?: AccessThemeMode.SYSTEM
+        val rawVoice = prefs[Keys.VOICE_INTENSITY]
+        val parsedVoice = VoiceIntensity.entries.firstOrNull { it.name == rawVoice }
+            ?: VoiceIntensity.FULL
         AccessPrefsSnapshot(
             autoFreezeEnabled = prefs[Keys.AUTO_FREEZE] ?: true,
             autoPauseForPayments = prefs[Keys.AUTO_PAUSE_PAYMENTS] ?: true,
@@ -49,7 +58,10 @@ class AccessPreferences(private val context: Context) {
             lastCloudSyncMs = prefs[Keys.LAST_CLOUD_SYNC] ?: 0L,
             lastNeuralCloudSyncMs = prefs[Keys.LAST_NEURAL_CLOUD_SYNC] ?: 0L,
             setupBannerDismissed = prefs[Keys.SETUP_DISMISSED] ?: false,
-            themeMode = parsedTheme
+            themeMode = parsedTheme,
+            voiceIntensity = parsedVoice,
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            prefsLoaded = true
         )
     }
 
@@ -91,5 +103,17 @@ class AccessPreferences(private val context: Context) {
 
     suspend fun setThemeMode(mode: AccessThemeMode) {
         context.accessDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun getVoiceIntensitySnapshot(): VoiceIntensity {
+        return prefsFlow.first().voiceIntensity
+    }
+
+    suspend fun setVoiceIntensity(intensity: VoiceIntensity) {
+        context.accessDataStore.edit { it[Keys.VOICE_INTENSITY] = intensity.name }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.accessDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
     }
 }

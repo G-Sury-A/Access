@@ -2,6 +2,12 @@ package com.example.widget
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -36,6 +42,19 @@ import com.example.R
 
 class NeuralPulseWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = NeuralPulseWidget()
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        WidgetSyncCoordinator.scheduleNextRefresh(context)
+        WidgetSyncCoordinator.refreshAllWidgets(context)
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        if (!WidgetSyncCoordinator.hasAnyWidgets(context)) {
+            WidgetSyncCoordinator.cancelScheduledRefresh(context)
+        }
+    }
 }
 
 class NeuralPulseWidget : GlanceAppWidget() {
@@ -44,10 +63,18 @@ class NeuralPulseWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = AccessWidgetSnapshotLoader.loadSnapshot(context)
+        val initialSnapshot = AccessWidgetSnapshotLoader.loadSnapshot(context)
         provideContent {
             val prefs = currentState<Preferences>()
             val config = AccessWidgetPrefs.fromPreferences(prefs)
+            var snapshot by remember { mutableStateOf(initialSnapshot) }
+            val loadedRevision = remember { mutableIntStateOf(config.revision) }
+            LaunchedEffect(config.revision) {
+                if (config.revision != loadedRevision.intValue) {
+                    snapshot = AccessWidgetSnapshotLoader.loadSnapshot(context)
+                    loadedRevision.intValue = config.revision
+                }
+            }
             NeuralPulseWidgetContent(context = context, snapshot = snapshot, config = config)
         }
     }

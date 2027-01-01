@@ -1,62 +1,205 @@
 package com.example.widget
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.widget.RemoteViews
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
 import com.example.R
+import com.example.data.local.AccessDatabase
+import com.example.data.local.ScheduleStatus
+import com.example.service.CalendarScheduleBridge
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.Calendar
+import java.util.concurrent.atomic.AtomicBoolean
 
 object WidgetSyncCoordinator {
 
+    const val ACTION_PERIODIC_REFRESH = "com.example.action.REFRESH_ACCESS_WIDGETS"
+    private const val REFRESH_ALARM_REQUEST_CODE = 7401
+
     private val coordinatorHandler = CoroutineExceptionHandler { _, _ -> }
     private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + coordinatorHandler)
+    private val refreshMutex = Mutex()
+    private val refreshPending = AtomicBoolean(false)
+
     private const val PREF_FILE = "access_widget_sync_meta"
     private const val KEY_LAST_PREVIEW_PUSH_MS = "last_preview_push_ms"
     private const val PREVIEW_REFRESH_MIN_INTERVAL_MS = 4L * 60L * 60L * 1000L // 4 hours (well under Android's ~2/hr quota)
+    private val KEY_LAST_UPDATED_MS = longPreferencesKey("widget_last_updated_ms")
 
     fun refreshAllWidgets(context: Context) {
         val appContext = context.applicationContext
+        refreshPending.set(true)
         coordinatorScope.launch {
-            refreshAllWidgetsNow(appContext)
+            drainPendingRefreshes(appContext)
         }
     }
 
     suspend fun refreshAllWidgetsNow(context: Context) {
         val appContext = context.applicationContext
-        val manager = GlanceAppWidgetManager(appContext)
-        refreshProvider(appContext, manager, MasterHubWidget())
-        refreshProvider(appContext, manager, FocusRingWidget())
-        refreshProvider(appContext, manager, NeuralPulseWidget())
-        refreshProvider(appContext, manager, TimeVaultWidget())
+        refreshPending.set(true)
+        drainPendingRefreshes(appContext)
+    }
+
+    private suspend fun drainPendingRefreshes(appContext: Context) {
+        if (!refreshMutex.tryLock()) {
+            // Another coroutine is already refreshing; it will loop once more because refreshPending is true.
+            return
+        }
+        try {
+            while (refreshPending.getAndSet(false)) {
+                val manager = GlanceAppWidgetManager(appContext)
+                val nowMs = System.currentTimeMillis()
+                var anyWidgets = false
+                anyWidgets = refreshProvider(appContext, manager, MasterHubWidget(), nowMs) || anyWidgets
+                anyWidgets = refreshProvider(appContext, manager, FocusRingWidget(), nowMs) || anyWidgets
+                anyWidgets = refreshProvider(appContext, manager, NeuralPulseWidget(), nowMs) || anyWidgets
+                anyWidgets = refreshProvider(appContext, manager, TimeVaultWidget(), nowMs) || anyWidgets
+
+                if (anyWidgets) {
+                    scheduleNextRefreshInternal(appContext, nowMs)
+                } else {
+                    cancelScheduledRefresh(appContext)
+                }
+            }
+        } finally {
+            refreshMutex.unlock()
+        }
     }
 
     private suspend inline fun <reified T : GlanceAppWidget> refreshProvider(
         context: Context,
         manager: GlanceAppWidgetManager,
-        widget: T
-    ) {
-        try {
+        widget: T,
+        nowMs: Long
+    ): Boolean {
+        return try {
             val ids = manager.getGlanceIds(T::class.java)
-            if (ids.isEmpty()) return
+            if (ids.isEmpty()) return false
             for (glanceId in ids) {
                 updateAppWidgetState(context, glanceId) { prefs ->
                     val nextRev = (prefs[AccessWidgetPrefs.KEY_REVISION] ?: 0) + 1
                     prefs[AccessWidgetPrefs.KEY_REVISION] = nextRev
+                    prefs[KEY_LAST_UPDATED_MS] = nowMs
                 }
                 widget.update(context, glanceId)
             }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun hasAnyWidgets(context: Context): Boolean {
+        val manager = AppWidgetManager.getInstance(context) ?: return false
+        return listOf(
+            MasterHubWidgetReceiver::class.java,
+            FocusRingWidgetReceiver::class.java,
+            NeuralPulseWidgetReceiver::class.java,
+            TimeVaultWidgetReceiver::class.java
+        ).any { receiver ->
+            val ids = runCatching {
+                manager.getAppWidgetIds(ComponentName(context, receiver))
+            }.getOrNull()
+            ids != null && ids.isNotEmpty()
+        }
+    }
+
+    fun scheduleNextRefresh(context: Context) {
+        val appContext = context.applicationContext
+        coordinatorScope.launch {
+            if (hasAnyWidgets(appContext)) {
+                scheduleNextRefreshInternal(appContext, System.currentTimeMillis())
+            } else {
+                cancelScheduledRefresh(appContext)
+            }
+        }
+    }
+
+    private suspend fun scheduleNextRefreshInternal(appContext: Context, nowMs: Long) {
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val pendingIntent = buildRefreshPendingIntent(appContext)
+
+        var focusLockUntil = 0L
+        val boundaries = mutableListOf<Long>()
+        try {
+            val db = AccessDatabase.getInstance(appContext)
+            val dao = db.accessDao()
+            focusLockUntil = dao.getUserStateSnapshot()?.focusLockdownUntilMs ?: 0L
+            val schedules = dao.getSchedulesSnapshot()
+            val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+            val startOfTodayMs = (cal.clone() as Calendar).apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+
+            for (sched in schedules) {
+                if (sched.daysOfWeekMask != 0) {
+                    if (CalendarScheduleBridge.isTodayIncludedInMask(sched.daysOfWeekMask, nowMs)) {
+                        boundaries.add(startOfTodayMs + sched.startMinuteOfDay * 60_000L)
+                        boundaries.add(startOfTodayMs + sched.endMinuteOfDay * 60_000L)
+                    }
+                } else if (sched.status == ScheduleStatus.UPCOMING.name || sched.status == ScheduleStatus.ACTIVE.name) {
+                    boundaries.add(sched.startEpochMs)
+                    boundaries.add(sched.startEpochMs + sched.durationMinutes * 60_000L)
+                }
+            }
+            // Midnight rollover boundary
+            boundaries.add(startOfTodayMs + 24L * 60L * 60_000L)
         } catch (_: Exception) {
         }
+
+        val triggerAtMs = AccessWidgetScheduleHelper.computeNextRefreshAtMs(
+            nowMs = nowMs,
+            focusLockdownUntilMs = focusLockUntil,
+            upcomingBoundaryEpochMs = boundaries
+        )
+
+        try {
+            // Inexact RTC alarm — requires no SCHEDULE_EXACT_ALARM permission and never needlessly wakes CPU from sleep
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC, triggerAtMs, pendingIntent)
+            } else {
+                alarmManager.set(AlarmManager.RTC, triggerAtMs, pendingIntent)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun cancelScheduledRefresh(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        runCatching {
+            alarmManager.cancel(buildRefreshPendingIntent(context.applicationContext))
+        }
+    }
+
+    private fun buildRefreshPendingIntent(appContext: Context): PendingIntent {
+        val intent = Intent(appContext, AccessWidgetRefreshReceiver::class.java).apply {
+            action = ACTION_PERIODIC_REFRESH
+        }
+        return PendingIntent.getBroadcast(
+            appContext,
+            REFRESH_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     /**

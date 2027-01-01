@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission
@@ -122,6 +123,19 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/access_time_vault_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AccessWidgetRefreshReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.action.REFRESH_ACCESS_WIDGETS" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+            </intent-filter>
         </receiver>
     </application>
 

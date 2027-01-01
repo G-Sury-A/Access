@@ -554,7 +554,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             extra.strictPeriods.any { AccessRepository.dateKeyForOffset(0) in it.startDateKey..it.endDateKey }
         AccessUiState(
             selectedDateKey = sel.dateKey,
-            dateStrip = buildFiveDayStrip(),
+            dateStrip = buildDateStrip(),
             selectedCategory = sel.category,
             userState = core.userState,
             appRules = core.rules,
@@ -578,7 +578,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = AccessUiState(dateStrip = buildFiveDayStrip())
+        initialValue = AccessUiState(dateStrip = buildDateStrip())
     )
 
     private val safeIoHandler = CoroutineExceptionHandler { _, _ -> }
@@ -872,9 +872,15 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
             ScrollShieldAccessibilityService.requestScopeSync(getApplication())
             nowClockMs.value = System.currentTimeMillis()
             WidgetSyncCoordinator.refreshAllWidgets(getApplication())
-            val label = formatDurationCompact(durationMinutes)
-            val bonusHint = if (durationMinutes >= 60) " • +15m permanent Vault on completion" else ""
-            feedbackMessage.value = "Focus Lockdown engaged for $label$bonusHint"
+            val vaultReward = com.example.domain.FocusRewardCurve.vaultRewardMinutes(durationMinutes)
+            val sweetHit = com.example.domain.FocusRewardCurve.isSweetSpot(durationMinutes)
+            val hype = neuralRepository.composeVoiceMessage(
+                mode = com.example.neural.VoiceMode.FOCUS_LOCKDOWN,
+                focusMinutes = durationMinutes,
+                rewardMinutes = vaultReward,
+                sweetSpotHit = sweetHit
+            )
+            feedbackMessage.value = "${hype.headline} • ${hype.body}"
         }
     }
 
@@ -1171,6 +1177,64 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         feedbackMessage.value = null
     }
 
+    fun completeOnboarding() {
+        viewModelScope.launch {
+            repository.setOnboardingCompleted(true)
+        }
+    }
+
+    val voicePreviewMessage = MutableStateFlow<com.example.neural.VoiceMessage?>(null)
+    val voiceBanditSummary = MutableStateFlow("Learning what actually gets you off scrolling")
+
+    fun setVoiceIntensity(intensity: com.example.neural.VoiceIntensity) {
+        viewModelScope.launch {
+            neuralRepository.setVoiceIntensity(intensity)
+            AccessHapticEngine.tabSelect()
+            val msg = neuralRepository.composeVoiceMessage(
+                mode = com.example.neural.VoiceMode.HIGH_URGE_NON_SCHEDULED,
+                appName = "Instagram Reels",
+                riskPercent = 78
+            )
+            voicePreviewMessage.value = msg
+            voiceBanditSummary.value = neuralRepository.getVoiceBanditSummary()
+        }
+    }
+
+    fun previewNextFriendVoice(mode: com.example.neural.VoiceMode? = null) {
+        viewModelScope.launch {
+            val chosenMode = mode ?: listOf(
+                com.example.neural.VoiceMode.HIGH_URGE_NON_SCHEDULED,
+                com.example.neural.VoiceMode.EARNED_BREAK,
+                com.example.neural.VoiceMode.FOCUS_LOCKDOWN,
+                com.example.neural.VoiceMode.IMPULSE_BORROW,
+                com.example.neural.VoiceMode.MINDFUL_OVERRIDE,
+                com.example.neural.VoiceMode.PRE_SPIKE,
+                com.example.neural.VoiceMode.STRICT_DAY
+            ).random()
+            val msg = neuralRepository.composeVoiceMessage(
+                mode = chosenMode,
+                appName = "Instagram Reels",
+                riskPercent = if (chosenMode == com.example.neural.VoiceMode.EARNED_BREAK) 74 else 82,
+                focusMinutes = if (chosenMode == com.example.neural.VoiceMode.FOCUS_LOCKDOWN) 135 else 72,
+                rewardMinutes = 27,
+                sweetSpotHit = chosenMode == com.example.neural.VoiceMode.FOCUS_LOCKDOWN
+            )
+            AccessHapticEngine.dialDetent(0.6f)
+            voicePreviewMessage.value = msg
+            voiceBanditSummary.value = neuralRepository.getVoiceBanditSummary()
+        }
+    }
+
+    fun rateFriendVoice(liked: Boolean) {
+        val current = voicePreviewMessage.value ?: return
+        viewModelScope.launch {
+            neuralRepository.recordVoiceFeedback(current.mode, current.tone, resisted = liked)
+            voiceBanditSummary.value = neuralRepository.getVoiceBanditSummary()
+            if (liked) AccessHapticEngine.vaultDeposit() else AccessHapticEngine.tapLight()
+            previewNextFriendVoice()
+        }
+    }
+
     fun logQuickCheckIn(
         targetPackage: String,
         targetName: String,
@@ -1266,7 +1330,7 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         neuralInsights.value = neuralRepository.generateInsights()
     }
 
-    private fun buildFiveDayStrip(): List<DayStripItem> {
+    private fun buildDateStrip(): List<DayStripItem> {
         val todayKey = AccessRepository.dateKeyForOffset(0)
         if (cachedStripDateKey == todayKey && cachedDateStrip.isNotEmpty()) {
             return cachedDateStrip
@@ -1274,7 +1338,8 @@ class AccessViewModel(application: Application) : AndroidViewModel(application) 
         val dayFmt = SimpleDateFormat("EEE", Locale.US)
         val numFmt = SimpleDateFormat("d", Locale.US)
         val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val built = (-2..2).map { offset ->
+        // 17-day rotatable dial window: rewind up to 14 days back or peek 2 days ahead
+        val built = (-14..2).map { offset ->
             val cal = Calendar.getInstance()
             cal.add(Calendar.DAY_OF_YEAR, offset)
             val date = cal.time

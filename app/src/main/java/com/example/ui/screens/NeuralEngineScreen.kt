@@ -82,6 +82,8 @@ import com.example.neural.HourLiveStatus
 import com.example.neural.HourlyCurvePoint
 import com.example.neural.NeuralUiState
 import com.example.neural.PatternHourlyEngine
+import com.example.neural.VoiceIntensity
+import com.example.neural.VoiceMessage
 import com.example.service.AccessHapticEngine
 import com.example.service.AccessSoundEngine
 import com.example.service.UsageStatsTracker
@@ -122,6 +124,12 @@ fun NeuralEngineScreen(
     ) -> Unit,
     onDeleteEvent: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    voiceIntensity: VoiceIntensity = VoiceIntensity.FULL,
+    voicePreview: VoiceMessage? = null,
+    voiceBanditSummary: String = "Learning what actually gets you off scrolling",
+    onSelectVoiceIntensity: (VoiceIntensity) -> Unit = {},
+    onNextVoicePreview: () -> Unit = {},
+    onRateVoice: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = AccessTokens.colors
@@ -366,6 +374,18 @@ fun NeuralEngineScreen(
                             neuralState = neuralState,
                             stageColor = stageColor,
                             onOpenSettings = onOpenSettings
+                        )
+                    }
+
+                    // Card 3: Tier-1 Friend Voice & Live Roast Lab
+                    item(key = "neural_friend_voice_card") {
+                        FriendVoiceLabCard(
+                            intensity = voiceIntensity,
+                            preview = voicePreview,
+                            banditSummary = voiceBanditSummary,
+                            onSelectIntensity = onSelectVoiceIntensity,
+                            onNextPreview = onNextVoicePreview,
+                            onRate = onRateVoice
                         )
                     }
                 }
@@ -1400,6 +1420,133 @@ private fun UrgeEventRow(
                     contentDescription = "Delete signal",
                     tint = colors.stone,
                     modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FriendVoiceLabCard(
+    intensity: VoiceIntensity,
+    preview: VoiceMessage?,
+    banditSummary: String,
+    onSelectIntensity: (VoiceIntensity) -> Unit,
+    onNextPreview: () -> Unit,
+    onRate: (Boolean) -> Unit
+) {
+    val colors = AccessTokens.colors
+    val intensities = VoiceIntensity.entries
+
+    BentoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("neural_friend_voice_card"),
+        showCornerBrackets = true
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "FRIEND VOICE • TIER 1 NLP",
+                    style = AccessMonoStyles.TelemetrySmall,
+                    color = colors.terracotta
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Playful roasts & sarcastic props",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.espresso
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = colors.terracotta,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = banditSummary,
+            style = AccessMonoStyles.TelemetrySmall,
+            color = colors.taupe
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        AccessSegmentedControl(
+            items = intensities.map { it.label },
+            selectedIndex = intensities.indexOf(intensity).coerceAtLeast(0),
+            onSelect = { idx -> onSelectIntensity(intensities[idx]) },
+            testTagForIndex = { idx -> "voice_intensity_${intensities[idx].name.lowercase()}" }
+        )
+
+        if (intensity != VoiceIntensity.OFF) {
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (preview != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.softSurface)
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        text = preview.badgeTag,
+                        style = AccessMonoStyles.TelemetrySmall,
+                        color = colors.terracotta
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = preview.headline,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.espresso
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = preview.body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.taupe
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AccessSecondaryPillButton(
+                        text = "Hits home",
+                        active = true,
+                        onClick = { onRate(true) },
+                        modifier = Modifier.weight(1f),
+                        testTag = "voice_rate_like"
+                    )
+                    AccessSecondaryPillButton(
+                        text = "Too much",
+                        containerColor = colors.softSurface,
+                        contentColor = colors.espresso,
+                        onClick = { onRate(false) },
+                        modifier = Modifier.weight(1f),
+                        testTag = "voice_rate_dislike"
+                    )
+                }
+            } else {
+                AccessSecondaryPillButton(
+                    text = "Test Roast / Preview Line",
+                    icon = Icons.Rounded.AutoAwesome,
+                    containerColor = colors.matteBlack,
+                    contentColor = colors.onMatteBlack,
+                    onClick = onNextPreview,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "voice_preview_button"
                 )
             }
         }

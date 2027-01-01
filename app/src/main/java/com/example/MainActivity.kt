@@ -65,6 +65,8 @@ import com.example.update.AppUpdateCheckResult
 import com.example.update.AppUpdateChecker
 import com.example.update.AppUpdateInfo
 import kotlinx.coroutines.launch
+import com.example.ui.components.AccessConceptLegendSheetContent
+import com.example.ui.components.AccessOnboardingTourOverlay
 import com.example.ui.components.FloatingPillNavBar
 import com.example.ui.components.PulsingStatusBeacon
 import com.example.ui.components.StarkMotionSpecs
@@ -168,6 +170,8 @@ fun AccessRootApp(
     var currentDestination by rememberSaveable { mutableStateOf(AccessDestination.TODAY) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showSyncSheet by rememberSaveable { mutableStateOf(false) }
+    var showConceptGuide by rememberSaveable { mutableStateOf(false) }
+    var forceReplayTour by rememberSaveable { mutableStateOf(false) }
 
     // Honor home-screen widget deep links (Today / Shield / Neural / Vault)
     LaunchedEffect(pendingWidgetTab) {
@@ -282,7 +286,8 @@ fun AccessRootApp(
                 onOpenSyncSheet = { showSyncSheet = true },
                 updateStatusText = updateStatusText,
                 isCheckingUpdate = isCheckingUpdate,
-                onCheckForUpdates = { runUpdateCheck(force = true) }
+                onCheckForUpdates = { runUpdateCheck(force = true) },
+                onOpenGuide = { showConceptGuide = true }
             )
         } else {
             val reducedMotion = rememberReducedMotion()
@@ -323,7 +328,8 @@ fun AccessRootApp(
                         onOpenSettings = { showSettings = true },
                         onNavigateToVault = { currentDestination = AccessDestination.VAULT },
                         onNavigateToShield = { currentDestination = AccessDestination.SHIELD },
-                        onNavigateToNeural = { currentDestination = AccessDestination.NEURAL }
+                        onNavigateToNeural = { currentDestination = AccessDestination.NEURAL },
+                        onOpenGuide = { showConceptGuide = true }
                     )
 
                     AccessDestination.SHIELD -> ShieldControlScreen(
@@ -351,13 +357,23 @@ fun AccessRootApp(
                         onOpenSettings = { showSettings = true }
                     )
 
-                    AccessDestination.NEURAL -> NeuralEngineScreen(
-                        neuralState = state.neuralState,
-                        usageAccessEnabled = state.usageAccessEnabled,
-                        onQuickCheckIn = viewModel::logQuickCheckIn,
-                        onDeleteEvent = viewModel::deleteNeuralEvent,
-                        onOpenSettings = { showSettings = true }
-                    )
+                    AccessDestination.NEURAL -> {
+                        val voicePreview by viewModel.voicePreviewMessage.collectAsStateWithLifecycle()
+                        val voiceSummary by viewModel.voiceBanditSummary.collectAsStateWithLifecycle()
+                        NeuralEngineScreen(
+                            neuralState = state.neuralState,
+                            usageAccessEnabled = state.usageAccessEnabled,
+                            onQuickCheckIn = viewModel::logQuickCheckIn,
+                            onDeleteEvent = viewModel::deleteNeuralEvent,
+                            onOpenSettings = { showSettings = true },
+                            voiceIntensity = state.prefs.voiceIntensity,
+                            voicePreview = voicePreview,
+                            voiceBanditSummary = voiceSummary,
+                            onSelectVoiceIntensity = viewModel::setVoiceIntensity,
+                            onNextVoicePreview = { viewModel.previewNextFriendVoice() },
+                            onRateVoice = viewModel::rateFriendVoice
+                        )
+                    }
 
                     AccessDestination.INSIGHTS -> InsightsRewardsScreen(
                         state = state,
@@ -434,6 +450,33 @@ fun AccessRootApp(
                 onTriggerSync = viewModel::triggerCloudSync
             )
         }
+    }
+
+    if (showConceptGuide) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showConceptGuide = false },
+            sheetState = sheetState,
+            containerColor = colors.card,
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+        ) {
+            AccessConceptLegendSheetContent(
+                onReplayTour = {
+                    showConceptGuide = false
+                    forceReplayTour = true
+                },
+                onClose = { showConceptGuide = false }
+            )
+        }
+    }
+
+    if (forceReplayTour || (state.prefs.prefsLoaded && !state.prefs.onboardingCompleted)) {
+        AccessOnboardingTourOverlay(
+            onFinish = {
+                forceReplayTour = false
+                viewModel.completeOnboarding()
+            }
+        )
     }
 
     availableUpdate?.let { update ->

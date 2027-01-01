@@ -1019,9 +1019,9 @@ class AccessRepository(
         if (lockdownUntil <= 0L || now < lockdownUntil) {
             return@withLock FocusLockdownCompletion(false)
         }
-        val dur = state.focusLockdownDurationMins.coerceAtLeast(15)
-        val pointsEarned = dur * 3
-        val vaultBonus = if (dur >= 60) 15 else 0
+        val dur = state.focusLockdownDurationMins.coerceAtLeast(FocusRewardCurve.MIN_DURATION_MINUTES)
+        val pointsEarned = FocusRewardCurve.pointsForSession(dur)
+        val vaultBonus = FocusRewardCurve.vaultRewardMinutes(dur)
 
         dao.upsertUserState(
             state.copy(
@@ -1443,6 +1443,10 @@ class AccessRepository(
 
     suspend fun setThemeMode(mode: AccessThemeMode) {
         preferences.setThemeMode(mode)
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        preferences.setOnboardingCompleted(completed)
     }
 
     suspend fun syncWithCloud(): Result<Long> {

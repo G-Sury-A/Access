@@ -142,16 +142,61 @@ fun ImpulseBorrowPopupDialog(
         ) {
             Box(
                 modifier = Modifier.drawBehind {
+                    // Subtle brushed anodized titanium horizontal micro-grain striations
+                    val grainStep = 3.2.dp.toPx()
+                    var gy = grainStep
+                    var alt = false
+                    val gLight = Color.White.copy(alpha = if (colors.isDark) 0.025f else 0.02f)
+                    val gDark = Color.Black.copy(alpha = if (colors.isDark) 0.05f else 0.02f)
+                    while (gy < size.height) {
+                        drawLine(if (alt) gLight else gDark, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 0.7.dp.toPx())
+                        alt = !alt
+                        gy += grainStep
+                    }
+                    // Dual ambient radial glows
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                colors.terracotta.copy(alpha = if (colors.isDark) 0.13f else 0.09f),
+                                colors.terracotta.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
                                 Color.Transparent
                             ),
-                            center = Offset(size.width * 0.22f, size.height * 0.14f),
-                            radius = size.width * 0.65f
+                            center = Offset(size.width * 0.20f, size.height * 0.12f),
+                            radius = size.width * 0.70f
                         )
                     )
+                    // Two-layer CNC inner chamfer bevel
+                    val cr = 26.dp.toPx()
+                    drawRoundRect(
+                        color = if (colors.isDark) Color.White.copy(alpha = 0.10f) else colors.espresso.copy(alpha = 0.07f),
+                        topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(size.width - 4.dp.toPx(), size.height - 4.dp.toPx()),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr),
+                        style = Stroke(width = 0.8.dp.toPx())
+                    )
+                    // 4 precision corner micro-rivets
+                    val rivOff = 13.5.dp.toPx()
+                    val rivR = 1.9.dp.toPx()
+                    val rivRim = if (colors.isDark) Color.White.copy(alpha = 0.42f) else colors.espresso.copy(alpha = 0.28f)
+                    val rivCore = if (colors.isDark) Color(0xFF0F0D0C) else Color(0xFFCEC6BE)
+                    listOf(
+                        Offset(rivOff, rivOff),
+                        Offset(size.width - rivOff, rivOff),
+                        Offset(size.width - rivOff, size.height - rivOff),
+                        Offset(rivOff, size.height - rivOff)
+                    ).forEach { center ->
+                        drawCircle(color = rivCore, radius = rivR, center = center)
+                        drawCircle(color = rivRim, radius = rivR, center = center, style = Stroke(width = 0.8.dp.toPx()))
+                    }
+                    // Curved aerospace corner arcs
+                    val arcPad = 5.5.dp.toPx()
+                    val arcR = 22.5.dp.toPx()
+                    val arcColor = colors.terracotta.copy(alpha = if (colors.isDark) 0.50f else 0.40f)
+                    val arcStroke = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                    val d = arcR * 2f
+                    drawArc(arcColor, 192f, 58f, false, Offset(arcPad, arcPad), androidx.compose.ui.geometry.Size(d, d), style = arcStroke)
+                    drawArc(arcColor, 288f, 58f, false, Offset(size.width - arcPad - d, arcPad), androidx.compose.ui.geometry.Size(d, d), style = arcStroke)
+                    drawArc(arcColor, 14f, 58f, false, Offset(size.width - arcPad - d, size.height - arcPad - d), androidx.compose.ui.geometry.Size(d, d), style = arcStroke)
+                    drawArc(arcColor, 108f, 58f, false, Offset(arcPad, size.height - arcPad - d), androidx.compose.ui.geometry.Size(d, d), style = arcStroke)
                 }
             ) {
                 if (borrowLocked) {
@@ -267,7 +312,7 @@ fun ImpulseBorrowPopupDialog(
                                 color = colors.espresso
                             )
                             Text(
-                                text = "ACCESS SCROLL SHIELD",
+                                text = "ACCESS SCROLL SHIELD • MK III",
                                 style = AccessMonoStyles.TelemetrySmall,
                                 color = colors.taupe
                             )

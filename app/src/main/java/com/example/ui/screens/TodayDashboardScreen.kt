@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.PlatformCategory
 import com.example.domain.AccessRepository
 import com.example.service.AccessHapticEngine
+import com.example.ui.components.AccessIconCircleButton
 import com.example.ui.components.AccessSecondaryPillButton
 import com.example.ui.components.AccessTopBar
 import com.example.ui.components.AnimatedCounterText
@@ -81,6 +83,7 @@ fun TodayDashboardScreen(
     onNavigateToVault: () -> Unit,
     onNavigateToShield: () -> Unit,
     onNavigateToNeural: () -> Unit = {},
+    onOpenGuide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = AccessTokens.colors
@@ -130,8 +133,7 @@ fun TodayDashboardScreen(
     }
     val selectedDayShortLabel = state.dateStrip
         .firstOrNull { it.dateKey == state.selectedDateKey }
-        ?.dayShort
-        ?.uppercase(java.util.Locale.US)
+        ?.let { "${it.dayShort.uppercase(java.util.Locale.US)} ${it.dayNumber}" }
         ?: state.selectedDateKey
 
     val selectedUsedSeconds = if (isTodaySelected) {
@@ -202,6 +204,12 @@ fun TodayDashboardScreen(
                             playHaptic = false, // ViewModel plays toggleSnap
                             onClick = onToggleStrictMode,
                             testTag = "strict_mode_pill"
+                        )
+                        AccessIconCircleButton(
+                            icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "Quick guide — what is what",
+                            onClick = onOpenGuide,
+                            testTag = "open_guide_button"
                         )
                         SettingsGearButton(
                             onClick = onOpenSettings,
